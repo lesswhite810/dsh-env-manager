@@ -1,6 +1,6 @@
 // Integration test: full Host flow (store + tools + command + HTTP routes) against an in-memory ctx.
 import assert from 'node:assert/strict'
-import { apply, name, inject } from '../index.js'
+import { apply, fallbackRequestTrust, name, inject } from '../index.js'
 
 // ---- in-memory ctx ----
 const makeTable = () => {
@@ -21,12 +21,12 @@ const creds = new Map()
 const tools = new Map()
 const commands = new Map()
 const routes = []
-let rejectionMode = undefined // undefined | 401 | 403 | 'no-connection'
+let rejectionMode = undefined // undefined | 401 | 403
 
 const connection = { requestRejection: () => rejectionMode }
 const ctx = {
   effect(fn) { const d = fn(); return typeof d === 'function' ? d : () => {} },
-  get(service) { return service === 'connection' ? connection : undefined },
+  get(service) { return service === 'connection' ? connection : ctx[service] },
   inject(deps, cb) { assert.ok(deps.every((d) => d in ctx), `missing injected service ${deps}`); cb(ctx); return ctx },
   tools: { register: (def) => { tools.set(def.name, def); return () => tools.delete(def.name) } },
   commands: { register: (def) => { commands.set(def.name, def); return () => commands.delete(def.name) } },
@@ -51,9 +51,9 @@ assert.equal(routes[0].kind, 'prefix')
 console.log('✓ apply registers 6 tools, /env command, prefix route')
 
 // ---- HTTP helpers ----
-async function call(method, url, body) {
+async function call(method, url, body, headers = {}) {
   const chunks = body === undefined ? [] : [Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))]
-  const request = { method, url, headers: {}, async *[Symbol.asyncIterator]() { yield* chunks } }
+  const request = { method, url, headers, async *[Symbol.asyncIterator]() { yield* chunks } }
   let status = 0
   let payload = ''
   const response = { writeHead(s, h) { status = s; assert.equal(h['content-type'], 'application/json; charset=utf-8') }, end(b) { payload = b } }
@@ -61,19 +61,56 @@ async function call(method, url, body) {
   return { status, body: JSON.parse(payload) }
 }
 
-// auth guard
-rejectionMode = 'no-connection'
+// auth guard (connection service present)
+rejectionMode = 401
+let r = await call('GET', '/api/env-manager/envs'); assert.equal(r.status, 401); assert.equal(r.body.code, 'env/unauthenticated')
+rejectionMode = 403
+r = await call('GET', '/api/env-manager/envs'); assert.equal(r.status, 403); assert.equal(r.body.code, 'env/forbidden')
+rejectionMode = undefined
+console.log('✓ auth guard via connection (401 / 403)')
+
+// auth guard fallback: older DSH without connection.requestRejection
 const savedGet = ctx.get.bind(ctx)
 ctx.get = (s) => (s === 'connection' ? undefined : savedGet(s))
-let r = await call('GET', '/api/env-manager/envs')
-assert.equal(r.status, 503); assert.equal(r.body.code, 'env/connection-unavailable')
+assert.deepEqual(fallbackRequestTrust({ headers: {} }, ctx).code, 'env/forbidden', 'missing Host rejected')
+assert.match(fallbackRequestTrust({ headers: {} }, ctx).error, /Host/)
+r = await call('GET', '/api/env-manager/envs', undefined, {}); assert.equal(r.status, 403); assert.match(r.body.error, /Host/)
+const loopback = ['127.0.0.1:51429', 'localhost:51429', '[::1]:51429', '127.1.2.3:51429']
+for (const host of loopback) {
+  r = await call('GET', '/api/env-manager/envs', undefined, { host }); assert.equal(r.status, 200, `loopback ${host}`)
+  r = await call('GET', '/api/env-manager/envs', undefined, { host, origin: `http://${host}` }); assert.equal(r.status, 200, `same-origin ${host}`)
+}
+const rejected = [
+  [{ host: 'evil.example.com:51429' }, /本机访问/],
+  [{ host: '127.0.0.1.evil.com' }, /本机访问/],
+  [{ host: '127.0.0.1@evil.com' }, /本机访问/],
+  [{ host: '192.168.1.5:51429' }, /本机访问/],
+  [{ host: '127.0.0.1:51429', 'sec-fetch-site': 'cross-site' }, /跨站/],
+  [{ host: '127.0.0.1:51429', origin: 'http://evil.example.com' }, /跨站/],
+  [{ host: '127.0.0.1:51429', origin: 'null' }, /Origin/],
+  [{ host: '127.0.0.1:51429', origin: 'file://' }, /Origin/],
+  [{ host: '127.0.0.1:51429', origin: 'http://127.0.0.1:51430' }, /跨站/],
+  [{ host: '127.0.0.1:51429', origin: 'https://127.0.0.1' }, /跨站/],
+  [{ host: 'localhost:51429', origin: 'http://127.0.0.1:51429' }, /跨站/],
+]
+for (const [headers, pattern] of rejected) {
+  r = await call('GET', '/api/env-manager/envs', undefined, headers)
+  assert.equal(r.status, 403, JSON.stringify(headers)); assert.equal(r.body.code, 'env/forbidden'); assert.match(r.body.error, pattern)
+}
+r = await call('GET', '/api/env-manager/envs', undefined, { host: '127.0.0.1:51429', 'sec-fetch-site': 'same-origin' }); assert.equal(r.status, 200)
+r = await call('GET', '/api/env-manager/envs', undefined, { host: '127.0.0.1:51429', 'sec-fetch-site': 'none' }); assert.equal(r.status, 200)
+// scheme may differ (HTTP behind an HTTPS proxy) — same rule as DSH
+r = await call('GET', '/api/env-manager/envs', undefined, { host: '127.0.0.1:51429', origin: 'https://127.0.0.1:51429' }); assert.equal(r.status, 200)
+// bind address: webServer.host is accepted on any port
+ctx.webServer = { host: '192.168.1.5' }
+r = await call('GET', '/api/env-manager/envs', undefined, { host: '192.168.1.5:51429' }); assert.equal(r.status, 200)
+r = await call('GET', '/api/env-manager/envs', undefined, { host: '192.168.1.6:51429' }); assert.equal(r.status, 403)
+delete ctx.webServer
+// Fetch-style Headers object
+assert.equal(fallbackRequestTrust({ headers: new Headers({ host: '127.0.0.1:51429', origin: 'http://evil.example.com' }) }, ctx).status, 403)
+assert.equal(fallbackRequestTrust({ headers: new Headers({ host: '[::1]:51429' }) }, ctx), undefined)
 ctx.get = savedGet
-rejectionMode = 401
-r = await call('GET', '/api/env-manager/envs'); assert.equal(r.status, 401); assert.equal(r.body.code, 'env/unauthenticated')
-rejectionMode = 403
-r = await call('GET', '/api/env-manager/envs'); assert.equal(r.status, 403)
-rejectionMode = undefined
-console.log('✓ auth guard (503 / 401 / 403)')
+console.log('✓ auth guard fallback (loopback / bind address / cross-site / origin fence)')
 
 // empty list + default settings
 r = await call('GET', '/api/env-manager/envs')

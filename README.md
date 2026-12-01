@@ -21,10 +21,11 @@
 
 ## 安装
 
-在 DSH 中对插件管理器执行 `install_bundle`，`target` 为本目录的绝对路径，例如：
+先把仓库克隆到本机，再在 DSH 中对插件管理器执行 `install_bundle`，`target` 为仓库目录的绝对路径：
 
 ```
-plugin_manager install_bundle target=D:\Code\dsh-env-manager
+git clone https://github.com/lesswhite810/dsh-env-manager.git
+plugin_manager install_bundle target=<克隆目录的绝对路径>
 ```
 
 安装后：
@@ -35,7 +36,13 @@ plugin_manager install_bundle target=D:\Code\dsh-env-manager
 - 新增斜杠命令 `/env`
 - 新增 Agent 工具 `env_list` / `env_get` / `env_save` / `env_settings` / `env_delete` / `env_open`
 
-> 安装为目录链接方式。修改 `client.js` / `index.js` 后需重启插件（插件页禁用再启用）并刷新页面才能加载新版本。
+> 安装为目录链接方式。更新时在仓库目录执行 `git pull`，然后在插件页禁用再启用本插件并刷新页面，才能加载新的 `client.js` / `index.js`。
+
+## 兼容性
+
+- 面板通过 `/api/env-manager/*` 访问 Host。DSH 提供 `connection` 服务时，请求交给它做 Host / Origin / Fetch Metadata 与登录校验；
+- 较旧的 DSH 没有 `connection.requestRejection`，插件会退回到自带的同源围栏：**只放行本机回环地址（`127.0.0.1` / `localhost` / `[::1]`）或 webServer 监听地址上的同源请求**，远程访问一律拒绝（无法校验登录）。
+- 若面板提示「加载失败 / 已拒绝」，请确认是通过 `http://127.0.0.1:<端口>` 或 DSH 自己打印的地址打开的界面，而不是别的域名或端口。
 
 ## 图形界面
 

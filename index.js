@@ -21,7 +21,7 @@ import { z } from 'zod'
 export const name = 'env-manager'
 export const inject = ['tools', 'storageDomain', 'credentials']
 
-/** Client 面板调用的 HTTP 前缀（经 `connection.requestRejection` 做 Host/Origin/登录校验）。 */
+/** Client 面板调用的 HTTP 前缀（经 `connection.requestRejection` 做 Host/Origin/登录校验；旧版本退回自带围栏）。 */
 export const API_PREFIX = '/api/env-manager'
 const CREDENTIAL_SCOPE = 'envmanager'
 const DEFAULTS_KEY = 'defaults'
@@ -745,6 +745,81 @@ async function readJsonBody(request) {
   }
 }
 
+/** 把 connection.requestRejection 的返回值（undefined | 401 | 403）统一成响应描述。 */
+function trustRejection(code) {
+  if (code === undefined) return undefined
+  return {
+    status: code,
+    code: code === 401 ? 'env/unauthenticated' : 'env/forbidden',
+    error: code === 401 ? '请先登录 DSH。' : '已拒绝不可信或跨站请求。',
+  }
+}
+
+function readHeader(headers, name) {
+  if (!headers) return undefined
+  if (typeof headers.get === 'function') return headers.get(name) ?? undefined
+  const value = headers[name]
+  return Array.isArray(value) ? value[0] : typeof value === 'string' ? value : undefined
+}
+
+/** 与 DSH connection 相同的回环判定：localhost、[::1] 或 127.0.0.0/8。 */
+function isLoopbackHostname(hostname) {
+  if (hostname === 'localhost' || hostname === '[::1]') return true
+  const parts = hostname.split('.')
+  return parts.length === 4 && parts[0] === '127' && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+}
+
+/** 请求的 Host 是否就是 webServer 的监听地址（忽略端口与 %zone）。 */
+function isBindAddress(hostname, bindHost) {
+  if (typeof bindHost !== 'string' || bindHost === '') return false
+  const zoneAt = bindHost.indexOf('%')
+  const address = zoneAt === -1 ? bindHost : bindHost.slice(0, zoneAt)
+  try {
+    return new URL(`http://${address.includes(':') ? `[${address}]` : address}`).hostname === hostname
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 旧版本 DSH 没有 `connection.requestRejection` 时的降级围栏（防 DNS 重绑定与跨站请求）：
+ * Host 必须是本机回环地址或监听地址；`Sec-Fetch-Site: cross-site` 拒绝；带 Origin 时必须与 Host 同源。
+ * 该路径无法校验登录，因此远程访问一律拒绝。通过返回 undefined，否则返回 { status, code, error }。
+ */
+export function fallbackRequestTrust(request, ctx) {
+  const reject = (error) => ({ status: 403, code: 'env/forbidden', error })
+  const host = readHeader(request.headers, 'host')
+  if (typeof host !== 'string' || host.trim() === '') return reject('请求缺少 Host 头，已拒绝。')
+  const protocol = ctx.get('webServer')?.protocol === 'https:' ? 'https:' : 'http:'
+  let hostUrl
+  try {
+    hostUrl = new URL(`${protocol}//${host}`)
+  } catch {
+    return reject('请求的 Host 无效，已拒绝。')
+  }
+  if (!isLoopbackHostname(hostUrl.hostname) && !isBindAddress(hostUrl.hostname, ctx.get('webServer')?.host)) {
+    return reject('当前 DSH 版本没有连接服务，无法校验登录；环境管理接口只允许本机访问。')
+  }
+  if (readHeader(request.headers, 'sec-fetch-site') === 'cross-site') return reject('已拒绝跨站请求。')
+  const origin = readHeader(request.headers, 'origin')
+  if (origin === undefined) return undefined
+  let originUrl
+  try {
+    originUrl = new URL(origin)
+  } catch {
+    return reject('请求的 Origin 无效，已拒绝。')
+  }
+  if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return reject('请求的 Origin 无效，已拒绝。')
+  let hostUnderOrigin
+  try {
+    hostUnderOrigin = new URL(`${originUrl.protocol}//${host}`)
+  } catch {
+    return reject('请求的 Host 无效，已拒绝。')
+  }
+  if (originUrl.host !== hostUnderOrigin.host) return reject('已拒绝跨站请求。')
+  return undefined
+}
+
 function registerRoutes(ctx, store) {
   const handler = async (request, response) => {
     const json = (status, body) => {
@@ -752,15 +827,13 @@ function registerRoutes(ctx, store) {
       response.end(JSON.stringify(body))
     }
     try {
-      // 鉴权：与 DSH 其他业务路由一致，依赖 connection 的 Host / Origin / Fetch Metadata 与登录检查。
+      // 鉴权：优先使用 DSH connection 服务的 Host / Origin / Fetch Metadata 与登录检查；
+      // 旧版本没有该服务时退回到自带的同源围栏（只放行本机回环 / 监听地址上的同源请求）。
       const connection = ctx.get('connection')
-      if (typeof connection?.requestRejection !== 'function') {
-        return json(503, { ok: false, code: 'env/connection-unavailable', error: 'DSH 连接服务不可用，无法校验请求来源。' })
-      }
-      const rejection = connection.requestRejection(request)
-      if (rejection !== undefined) {
-        return json(rejection, { ok: false, code: rejection === 401 ? 'env/unauthenticated' : 'env/forbidden', error: rejection === 401 ? '请先登录 DSH。' : '已拒绝不可信或跨站请求。' })
-      }
+      const rejection = typeof connection?.requestRejection === 'function'
+        ? trustRejection(connection.requestRejection(request))
+        : fallbackRequestTrust(request, ctx)
+      if (rejection) return json(rejection.status, { ok: false, code: rejection.code, error: rejection.error })
 
       const url = new URL(request.url ?? '/', 'http://dsh.local')
       let pathname = url.pathname
