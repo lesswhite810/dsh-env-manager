@@ -11,21 +11,36 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { credentialKey } from '@deepseek-ai/dsh-credentials'
-import Schema from '@deepseek-ai/schemastery'
 import { z } from 'zod'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 export const name = 'env-manager'
 export const inject = ['tools', 'storageDomain', 'credentials']
 export const API_PREFIX = '/api/env-manager'
 
+/** schemastery 只用于声明插件配置表单；DSH 的模块加载器不会为本地链接的插件解析它，因此按「本包依赖 → DSH profile 的 node_modules」顺序尽力加载，失败则不提供配置表单（内置类型照常可用）。 */
+async function loadSchemastery() {
+  try { return (await import('@deepseek-ai/schemastery')).default } catch {}
+  const bases = []
+  if (process.env.DSH_PROFILE_DIR) bases.push(join(process.env.DSH_PROFILE_DIR, 'package.json'))
+  if (process.env.DSH_INSTALL_DIR) bases.push(join(process.env.DSH_INSTALL_DIR, 'package.json'))
+  for (const base of bases) {
+    try { return (await import(pathToFileURL(createRequire(base).resolve('@deepseek-ai/schemastery')).href)).default } catch {}
+  }
+  return null
+}
+const Schema = await loadSchemastery()
+
 /** 插件配置：扩展环境内容类型 */
-export const Config = Schema.object({
+export const Config = Schema ? Schema.object({
   extraTypes: Schema.array(Schema.object({
     key: Schema.string().description('类型标识：小写字母开头，仅含小写字母、数字、连字符，例如 bastion'),
     label: Schema.string().description('显示名称，例如 堡垒机'),
     category: Schema.string().description('类别：web = 地址 + Web 登录 / 后端账号；server = 主机 + 系统账号').default('web'),
   })).description('扩展的环境内容类型（内置：管理面 admin、业务面 business、租户面 tenant、服务器 server）').default([]),
-})
+}) : undefined
 
 const CREDENTIAL_SCOPE = 'envmanager'
 const DEFAULTS_KEY = 'defaults'
