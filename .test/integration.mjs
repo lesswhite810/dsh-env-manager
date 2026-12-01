@@ -1,4 +1,4 @@
-// Integration test: full Host flow (store + tools + command + HTTP routes) against an in-memory ctx.
+// Integration test (v4 component model): full Host flow (store + tools + /env command + HTTP routes) against an in-memory ctx.
 import assert from 'node:assert/strict'
 import { apply, fallbackRequestTrust, name, inject } from '../index.js'
 
@@ -22,11 +22,12 @@ const tools = new Map()
 const commands = new Map()
 const routes = []
 let rejectionMode = undefined // undefined | 401 | 403
+let connectionHidden = false
 
 const connection = { requestRejection: () => rejectionMode }
 const ctx = {
   effect(fn) { const d = fn(); return typeof d === 'function' ? d : () => {} },
-  get(service) { return service === 'connection' ? connection : ctx[service] },
+  get(service) { if (service === 'connection') return connectionHidden ? undefined : connection; return ctx[service] },
   inject(deps, cb) { assert.ok(deps.every((d) => d in ctx), `missing injected service ${deps}`); cb(ctx); return ctx },
   tools: { register: (def) => { tools.set(def.name, def); return () => tools.delete(def.name) } },
   commands: { register: (def) => { commands.set(def.name, def); return () => commands.delete(def.name) } },
@@ -38,17 +39,19 @@ const ctx = {
     deleteRecord: async (key) => creds.delete(key),
   },
 }
+const exec = { agent: undefined, signal: undefined }
+const TOOL_NAMES = ['env_list', 'env_get', 'env_save', 'env_component_set', 'env_component_remove', 'env_settings', 'env_delete', 'env_open']
 
 assert.equal(name, 'env-manager')
 assert.deepEqual(inject, ['tools', 'storageDomain', 'credentials'])
-apply(ctx)
-assert.equal(tools.size, 6, 'six tools registered')
-for (const tool of ['env_list', 'env_get', 'env_save', 'env_settings', 'env_delete', 'env_open']) assert.ok(tools.has(tool), tool)
+apply(ctx, { extraTypes: [{ key: 'bastion', label: '堡垒机', category: 'server' }] })
+assert.equal(tools.size, 8, 'eight tools registered')
+for (const tool of TOOL_NAMES) assert.ok(tools.has(tool), tool)
 assert.ok(commands.has('env'))
 assert.equal(routes.length, 1)
 assert.equal(routes[0].path, '/api/env-manager')
 assert.equal(routes[0].kind, 'prefix')
-console.log('✓ apply registers 6 tools, /env command, prefix route')
+console.log('✓ apply registers 8 tools, /env command, prefix route')
 
 // ---- HTTP helpers ----
 async function call(method, url, body, headers = {}) {
@@ -60,6 +63,7 @@ async function call(method, url, body, headers = {}) {
   await routes[0].handler(request, response)
   return { status, body: JSON.parse(payload) }
 }
+const run = (tool, args) => tools.get(tool).execute(args, exec)
 
 // auth guard (connection service present)
 rejectionMode = 401
@@ -69,242 +73,236 @@ r = await call('GET', '/api/env-manager/envs'); assert.equal(r.status, 403); ass
 rejectionMode = undefined
 console.log('✓ auth guard via connection (401 / 403)')
 
-// auth guard fallback: older DSH without connection.requestRejection
-const savedGet = ctx.get.bind(ctx)
-ctx.get = (s) => (s === 'connection' ? undefined : savedGet(s))
-assert.deepEqual(fallbackRequestTrust({ headers: {} }, ctx).code, 'env/forbidden', 'missing Host rejected')
-assert.match(fallbackRequestTrust({ headers: {} }, ctx).error, /Host/)
-r = await call('GET', '/api/env-manager/envs', undefined, {}); assert.equal(r.status, 403); assert.match(r.body.error, /Host/)
-const loopback = ['127.0.0.1:51429', 'localhost:51429', '[::1]:51429', '127.1.2.3:51429']
-for (const host of loopback) {
-  r = await call('GET', '/api/env-manager/envs', undefined, { host }); assert.equal(r.status, 200, `loopback ${host}`)
-  r = await call('GET', '/api/env-manager/envs', undefined, { host, origin: `http://${host}` }); assert.equal(r.status, 200, `same-origin ${host}`)
+// auth guard fallback (no connection service): loopback / bind address / cross-site / origin fence
+connectionHidden = true
+const LOOPBACK = { host: '127.0.0.1:51429' }
+r = await call('GET', '/api/env-manager/envs', undefined, {}); assert.equal(r.status, 403); assert.equal(r.body.error, '请求缺少 Host 头，已拒绝。')
+for (const host of ['127.0.0.1:51429', 'localhost:51429', '[::1]:51429', '127.1.2.3:51429']) {
+  r = await call('GET', '/api/env-manager/envs', undefined, { host, origin: `http://${host}` }); assert.equal(r.status, 200, host)
 }
 const rejected = [
-  [{ host: 'evil.example.com:51429' }, /本机访问/],
-  [{ host: '127.0.0.1.evil.com' }, /本机访问/],
-  [{ host: '127.0.0.1@evil.com' }, /本机访问/],
-  [{ host: '192.168.1.5:51429' }, /本机访问/],
-  [{ host: '127.0.0.1:51429', 'sec-fetch-site': 'cross-site' }, /跨站/],
-  [{ host: '127.0.0.1:51429', origin: 'http://evil.example.com' }, /跨站/],
-  [{ host: '127.0.0.1:51429', origin: 'null' }, /Origin/],
-  [{ host: '127.0.0.1:51429', origin: 'file://' }, /Origin/],
-  [{ host: '127.0.0.1:51429', origin: 'http://127.0.0.1:51430' }, /跨站/],
-  [{ host: '127.0.0.1:51429', origin: 'https://127.0.0.1' }, /跨站/],
-  [{ host: 'localhost:51429', origin: 'http://127.0.0.1:51429' }, /跨站/],
+  [{ host: 'evil.example.com:51429' }, '当前 DSH 版本没有连接服务，无法校验登录；环境管理接口只允许本机访问。'],
+  [{ host: '127.0.0.1.evil.com:51429' }, '当前 DSH 版本没有连接服务，无法校验登录；环境管理接口只允许本机访问。'],
+  [{ host: '127.0.0.1@evil.com:51429' }, '当前 DSH 版本没有连接服务，无法校验登录；环境管理接口只允许本机访问。'],
+  [{ host: '192.168.1.5:51429' }, '当前 DSH 版本没有连接服务，无法校验登录；环境管理接口只允许本机访问。'],
+  [{ host: '127.0.0.1:51429', 'sec-fetch-site': 'cross-site' }, '已拒绝跨站请求。'],
+  [{ host: '127.0.0.1:51429', origin: 'https://evil.com' }, '已拒绝跨站请求。'],
+  [{ host: '127.0.0.1:51429', origin: 'null' }, '请求的 Origin 无效，已拒绝。'],
+  [{ host: '127.0.0.1:51429', origin: 'file:///' }, '请求的 Origin 无效，已拒绝。'],
+  [{ host: '127.0.0.1:51429', origin: 'http://127.0.0.1:51430' }, '已拒绝跨站请求。'],
+  [{ host: '127.0.0.1:51429', origin: 'https://127.0.0.1' }, '已拒绝跨站请求。'],
+  [{ host: 'localhost:51429', origin: 'http://127.0.0.1:51429' }, '已拒绝跨站请求。'],
 ]
-for (const [headers, pattern] of rejected) {
-  r = await call('GET', '/api/env-manager/envs', undefined, headers)
-  assert.equal(r.status, 403, JSON.stringify(headers)); assert.equal(r.body.code, 'env/forbidden'); assert.match(r.body.error, pattern)
-}
-r = await call('GET', '/api/env-manager/envs', undefined, { host: '127.0.0.1:51429', 'sec-fetch-site': 'same-origin' }); assert.equal(r.status, 200)
-r = await call('GET', '/api/env-manager/envs', undefined, { host: '127.0.0.1:51429', 'sec-fetch-site': 'none' }); assert.equal(r.status, 200)
-// scheme may differ (HTTP behind an HTTPS proxy) — same rule as DSH
-r = await call('GET', '/api/env-manager/envs', undefined, { host: '127.0.0.1:51429', origin: 'https://127.0.0.1:51429' }); assert.equal(r.status, 200)
-// bind address: webServer.host is accepted on any port
-ctx.webServer = { host: '192.168.1.5' }
-r = await call('GET', '/api/env-manager/envs', undefined, { host: '192.168.1.5:51429' }); assert.equal(r.status, 200)
+for (const [headers, error] of rejected) { r = await call('GET', '/api/env-manager/envs', undefined, headers); assert.equal(r.status, 403, JSON.stringify(headers)); assert.equal(r.body.error, error) }
+r = await call('GET', '/api/env-manager/envs', undefined, { host: '127.0.0.1:51429', 'sec-fetch-site': 'same-origin', origin: 'https://127.0.0.1:51429' }); assert.equal(r.status, 200, 'origin scheme may differ from host scheme')
+ctx.webServer = { host: '192.168.1.5', protocol: 'http:' }
+r = await call('GET', '/api/env-manager/envs', undefined, { host: '192.168.1.5:51429' }); assert.equal(r.status, 200, 'bind address accepted')
 r = await call('GET', '/api/env-manager/envs', undefined, { host: '192.168.1.6:51429' }); assert.equal(r.status, 403)
+const headersObject = new Headers({ host: '127.0.0.1:51429', origin: 'http://127.0.0.1:51429' })
+assert.equal(fallbackRequestTrust({ headers: headersObject }, { get: () => undefined }), undefined, 'Fetch Headers supported')
+assert.equal(fallbackRequestTrust({ headers: { host: ['127.0.0.1:51429', 'x'] } }, { get: () => undefined }), undefined, 'array headers supported')
 delete ctx.webServer
-// Fetch-style Headers object
-assert.equal(fallbackRequestTrust({ headers: new Headers({ host: '127.0.0.1:51429', origin: 'http://evil.example.com' }) }, ctx).status, 403)
-assert.equal(fallbackRequestTrust({ headers: new Headers({ host: '[::1]:51429' }) }, ctx), undefined)
-ctx.get = savedGet
+connectionHidden = false
 console.log('✓ auth guard fallback (loopback / bind address / cross-site / origin fence)')
 
-// empty list + default settings
-r = await call('GET', '/api/env-manager/envs')
-assert.equal(r.status, 200); assert.deepEqual(r.body.result.envs, [])
-const DEFAULTS_VIEW = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: false, hasDefaultServerPassword: false }
-assert.deepEqual(r.body.result.settings, DEFAULTS_VIEW)
-r = await call('GET', '/api/env-manager/settings'); assert.equal(r.status, 200); assert.deepEqual(r.body.result.settings, DEFAULTS_VIEW)
-console.log('✓ GET /envs empty, default settings')
+// types + empty state
+r = await call('GET', '/api/env-manager/types'); assert.equal(r.status, 200); assert.equal(r.body.ok, true)
+assert.deepEqual(r.body.result.types.map((t) => t.key), ['admin', 'business', 'tenant', 'server', 'bastion'])
+assert.equal(r.body.result.types[4].category, 'server'); assert.equal(r.body.result.types[4].builtin, false)
+r = await call('GET', '/api/env-manager/envs'); assert.equal(r.status, 200)
+assert.deepEqual(r.body.result.envs, [])
+assert.deepEqual(r.body.result.settings, { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: false, hasDefaultServerPassword: false })
+assert.equal(r.body.result.types.length, 5)
+console.log('✓ GET /types + GET /envs empty, default settings')
 
-// create via HTTP — admin web password required
-r = await call('POST', '/api/env-manager/envs', { id: 'My Dev', name: '开发环境', version: 'v1.0.0', businessUrl: 'https://dev.example.com', adminUrl: 'https://admin.dev.example.com' })
-assert.equal(r.status, 400); assert.equal(r.body.code, 'env/admin-password-required')
-r = await call('POST', '/api/env-manager/envs', { id: 'My Dev', name: '开发环境', version: 'v1.0.0', businessUrl: 'https://dev.example.com', adminUrl: 'https://admin.dev.example.com', adminWebPassword: 'adminpw' })
-assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.result.created, true)
-const dev = r.body.result.env
-assert.equal(dev.id, 'my-dev')
-assert.deepEqual(dev.planes.admin.web, { username: 'admin', usernameSource: 'default', hasPassword: true, passwordSource: 'custom' })
-assert.deepEqual(dev.planes.business.web, { username: 'admin', usernameSource: 'default', hasPassword: true, passwordSource: 'admin' }, 'business web inherits admin web password')
-assert.deepEqual(dev.planes.business.backend, { username: 'sopuser', usernameSource: 'default', hasPassword: true, passwordSource: 'admin' }, 'backend password inherits admin web password')
-assert.equal(dev.planes.tenant, undefined)
-assert.equal(dev.missingAdminPassword, false)
-assert.equal(JSON.stringify(dev).includes('adminpw'), false, 'password hidden in list view')
-assert.deepEqual(creds.get('envmanager/my-dev'), { kind: 'grant', payload: { web: { admin: 'adminpw' }, backend: {}, server: {} } })
-assert.equal(JSON.stringify(envsTable.get('my-dev')).includes('adminpw'), false, 'no plaintext password in storage record')
-console.log('✓ POST /envs creates env + credential grant')
-
-// bad JSON / validation
-r = await call('POST', '/api/env-manager/envs', '{not json'); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-json')
-r = await call('POST', '/api/env-manager/envs', { id: 'x' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/missing-field')
-r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', businessUrl: 'https://b.example.com' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/missing-field', 'adminUrl required')
-r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', businessUrl: 'javascript:alert(1)', adminUrl: 'https://a.example.com' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-url')
-console.log('✓ validation errors → 400 with codes')
-
-// secrets endpoint (effective accounts)
-r = await call('GET', '/api/env-manager/envs/my-dev/secrets')
+// create — no required components, no required admin password
+r = await call('POST', '/api/env-manager/envs', { id: 'My Dev', name: '开发环境', version: 'v1.0.0', tags: 'dev, web', components: [
+  { type: 'admin', url: 'https://admin.dev.example.com', webPassword: 'adminpw' },
+  { type: 'business', url: 'https://dev.example.com', webUsername: 'devuser' },
+  { type: 'server', host: '192.168.1.53', service: 'DNS' },
+] })
 assert.equal(r.status, 200, JSON.stringify(r.body))
-assert.deepEqual(r.body.result.accounts, {
-  web: { admin: { username: 'admin', password: 'adminpw', source: 'custom' }, business: { username: 'admin', password: 'adminpw', source: 'admin' } },
-  backend: { admin: { username: 'sopuser', password: 'adminpw', source: 'admin' }, business: { username: 'sopuser', password: 'adminpw', source: 'admin' } },
-})
-console.log('✓ GET /envs/:id/secrets')
+assert.equal(r.body.ok, true)
+assert.equal(r.body.result.created, true)
+let env = r.body.result.env
+assert.equal(env.id, 'my-dev')
+assert.equal(env.name, '开发环境')
+assert.deepEqual(env.tags, ['dev', 'web'])
+assert.deepEqual(env.components.map((c) => c.key), ['admin', 'business', 'server'])
+assert.deepEqual(creds.get('envmanager/my-dev'), { kind: 'grant', payload: { components: { admin: { webPassword: 'adminpw' } } } })
+assert.equal(JSON.stringify(env).includes('adminpw'), false, 'no plaintext in view')
+r = await call('POST', '/api/env-manager/envs', { id: 'bare', name: '空环境' })
+assert.equal(r.status, 200); assert.equal(r.body.result.created, true); assert.deepEqual(r.body.result.env.components, [], 'components optional')
+r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', components: 'nope' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-input')
+r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', components: [{ type: 'db' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/unknown-type')
+r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', components: [{ type: 'server' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/missing-field')
+r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', components: [{ type: 'admin', url: 'javascript:alert(1)' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-url')
+r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', components: [{ type: 'server', host: '1.2.3.4:99999' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-port')
+r = await call('POST', '/api/env-manager/envs', { id: 'x' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/missing-field')
+r = await call('POST', '/api/env-manager/envs', { id: '1bad', name: 'X' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-id')
+r = await call('POST', '/api/env-manager/envs', '{ bad json'); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-json')
+console.log('✓ POST /envs creates env + credential grant; validation codes')
 
-// get by id (also via slug fallback)
-r = await call('GET', '/api/env-manager/envs/My%20Dev'); assert.equal(r.status, 200); assert.equal(r.body.result.env.id, 'my-dev')
+// secrets + get
+r = await call('GET', '/api/env-manager/envs/my-dev/secrets'); assert.equal(r.status, 200)
+let accounts = r.body.result.accounts
+assert.deepEqual(accounts.admin, { web: { username: 'admin', usernameSource: 'default', hasPassword: true, passwordSource: 'custom', password: 'adminpw' }, backend: { username: 'sopuser', usernameSource: 'default', hasPassword: true, passwordSource: 'admin', password: 'adminpw' } })
+assert.equal(accounts.business.web.username, 'devuser'); assert.equal(accounts.business.web.password, 'adminpw'); assert.equal(accounts.business.web.passwordSource, 'admin')
+assert.equal(accounts.business.backend.passwordSource, 'admin')
+assert.equal(accounts.server.server.username, 'root'); assert.equal(accounts.server.server.hasPassword, false)
+r = await call('GET', '/api/env-manager/envs/my-dev'); assert.equal(r.status, 200); assert.equal(r.body.result.env.id, 'my-dev'); assert.equal(r.body.result.settings.webUsername, 'admin'); assert.equal(r.body.result.types.length, 5)
+assert.equal(r.body.result.env.components[1].web.hasPassword, true); assert.equal(r.body.result.env.components[1].web.password, undefined)
 r = await call('GET', '/api/env-manager/envs/nope'); assert.equal(r.status, 404); assert.equal(r.body.code, 'env/not-found')
-console.log('✓ GET /envs/:id (+404)')
+r = await call('GET', '/api/env-manager/whatever'); assert.equal(r.status, 404); assert.equal(r.body.code, 'env/not-found')
+console.log('✓ GET /envs/:id/secrets, GET /envs/:id (+404)')
 
-// update: version bump records history; tenant plane + per-plane passwords; admin web password cannot be cleared
-r = await call('POST', '/api/env-manager/envs/my-dev', { version: 'v1.1.0', changeNote: '升级', tenantUrl: 'https://tenant.dev.example.com', businessWebPassword: 'bizpw', adminBackendPassword: 'beadmin', businessWebUsername: 'biz' })
+// update: components are replaced as a whole; omitted fields keep; '' clears; history
+r = await call('POST', '/api/env-manager/envs/my-dev', { version: 'v1.1.0', changeNote: '升级', components: [
+  { key: 'admin', url: 'https://admin2.dev.example.com' },
+  { key: 'business', webPassword: 'bizpw' },
+  { key: 'server', host: '10.0.0.53', port: 2222 },
+  { type: 'business', url: 'https://bi.dev.example.com', name: '报表服务' },
+] })
 assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.result.created, false)
-let upd = r.body.result.env
-assert.equal(upd.version, 'v1.1.0'); assert.equal(upd.versionHistory.length, 1); assert.equal(upd.versionHistory[0].version, 'v1.0.0'); assert.equal(upd.versionHistory[0].note, '升级')
-assert.equal(upd.planes.business.web.username, 'biz'); assert.equal(upd.planes.business.web.passwordSource, 'custom')
-assert.equal(upd.planes.admin.web.passwordSource, 'custom', 'omitted admin web password kept')
-assert.equal(upd.planes.tenant.web.passwordSource, 'admin', 'tenant web inherits admin web password')
-assert.equal(upd.planes.admin.backend.passwordSource, 'custom'); assert.equal(upd.planes.business.backend.passwordSource, 'admin')
-assert.deepEqual(creds.get('envmanager/my-dev'), { kind: 'grant', payload: { web: { admin: 'adminpw', business: 'bizpw' }, backend: { admin: 'beadmin' }, server: {} } })
-r = await call('POST', '/api/env-manager/envs/my-dev', { adminWebPassword: '' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/admin-password-required')
-r = await call('POST', '/api/env-manager/envs/my-dev', { businessWebPassword: '' }); assert.equal(r.status, 200)
-assert.equal(r.body.result.env.planes.business.web.passwordSource, 'admin', 'cleared business password inherits again')
-r = await call('POST', '/api/env-manager/envs/my-dev', { tenantWebPassword: 'tp', tenantUrl: '' }); assert.equal(r.status, 200)
-upd = r.body.result.env
-assert.equal(upd.planes.tenant, undefined)
-assert.equal(creds.get('envmanager/my-dev').payload.web.tenant, undefined, 'tenant secrets dropped with the plane')
-// id mismatch in body is rejected (path id wins)
-r = await call('POST', '/api/env-manager/envs/my-dev', { id: 'other', name: '改名' })
-assert.equal(r.status, 200); assert.equal(r.body.result.env.id, 'my-dev'); assert.equal(r.body.result.env.name, '改名')
-console.log('✓ POST /envs/:id updates, history, password rules')
+env = r.body.result.env
+assert.equal(env.version, 'v1.1.0'); assert.deepEqual(env.versionHistory, [{ version: 'v1.0.0', note: '升级', at: env.versionHistory[0].at }])
+assert.deepEqual(env.components.map((c) => c.key), ['admin', 'business', 'server', 'business-2'])
+assert.equal(env.components[0].url, 'https://admin2.dev.example.com'); assert.equal(env.components[0].web.hasPassword, true, 'password carried by key')
+assert.equal(env.components[1].url, 'https://dev.example.com'); assert.equal(env.components[1].web.username, 'devuser'); assert.equal(env.components[1].web.passwordSource, 'custom')
+assert.deepEqual(env.components[2], { key: 'server', type: 'server', typeLabel: '服务器', category: 'server', host: '10.0.0.53', port: 2222, access: 'ssh', accessLabel: 'SSH', service: 'DNS', account: env.components[2].account })
+assert.equal(env.components[3].name, '报表服务')
+assert.deepEqual(creds.get('envmanager/my-dev').payload, { components: { admin: { webPassword: 'adminpw' }, business: { webPassword: 'bizpw' } } })
+r = await call('POST', '/api/env-manager/envs/my-dev', { components: [{ key: 'business', webPassword: '' }, { key: 'admin' }, { key: 'server', host: '10.0.0.53', port: 2222 }, { key: 'business-2' }] })
+env = r.body.result.env
+assert.deepEqual(env.components.map((c) => c.key), ['business', 'admin', 'server', 'business-2'], 'components follow the submitted order')
+const byKey = Object.fromEntries(env.components.map((c) => [c.key, c]))
+assert.equal(byKey.business.web.passwordSource, 'admin', 'cleared password inherits from admin again')
+assert.equal(byKey.admin.url, 'https://admin2.dev.example.com')
+assert.equal(env.versionHistory.length, 1)
+assert.deepEqual(creds.get('envmanager/my-dev').payload, { components: { admin: { webPassword: 'adminpw' } } })
+r = await call('POST', '/api/env-manager/envs/my-dev', { id: 'other', name: '改名' }); assert.equal(r.body.result.env.id, 'my-dev', 'path id wins'); assert.equal(envsTable.get('other'), undefined)
+r = await call('POST', '/api/env-manager/envs/my-dev', { components: [{ key: 'nope', url: 'https://x' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/component-not-found', 'unknown key in a whole-list save is a validation error')
+r = await call('POST', '/api/env-manager/envs/my-dev', { components: [{ key: 'admin' }, { key: 'admin' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/duplicate-key')
+r = await call('POST', '/api/env-manager/envs/ghost', { name: 'g' }); assert.equal(r.status, 200, 'POST /envs/:id creates when missing'); assert.equal(r.body.result.created, true)
+console.log('✓ POST /envs/:id updates (history, carry/clear passwords, auto keys)')
 
-// ---- tools ----
-const exec = { agent: undefined, signal: new AbortController().signal }
-let out = await tools.get('env_list').execute({}, exec)
-assert.equal(JSON.parse(out).envs.length, 1); assert.equal(JSON.parse(out).settings.webUsername, 'admin')
-out = await tools.get('env_get').execute({ id: 'my-dev' }, exec)
-assert.equal(JSON.parse(out).env.planes.admin.web.password, undefined)
-out = await tools.get('env_get').execute({ id: 'my-dev', revealSecrets: true }, exec)
-assert.equal(JSON.parse(out).env.planes.admin.web.password, 'adminpw'); assert.equal(JSON.parse(out).env.planes.business.web.password, 'adminpw')
-await assert.rejects(tools.get('env_save').execute({ id: 'test', name: '测试环境', businessUrl: 'https://test.example.com', adminUrl: 'https://admin.test.example.com' }, exec), (e) => e.code === 'env/admin-password-required')
-out = await tools.get('env_save').execute({ id: 'test', name: '测试环境', businessUrl: 'https://test.example.com', adminUrl: 'https://admin.test.example.com', adminWebPassword: 'tpw', tags: 'qa, web' }, exec)
-assert.equal(JSON.parse(out).created, true)
-out = await tools.get('env_open').execute({ id: 'test', plane: 'tenant' }, exec).catch((e) => e.code)
-assert.equal(out, 'env/plane-missing')
-out = await tools.get('env_open').execute({ id: 'test', plane: 'business' }, exec)
-assert.ok(out.includes('[https://test.example.com](https://test.example.com)'), 'env_open returns clickable markdown link')
-assert.ok(out.includes('Web admin（密码已保存）'), out); assert.ok(out.includes('后端 sopuser（密码已保存）'), out)
-out = await tools.get('env_open').execute({ id: 'test' }, exec)
-assert.ok(!out.includes('租户面'), 'env_open all omits unconfigured tenant plane'); assert.ok(out.includes('管理面'))
-// presentCall masks every *password parameter
-const presented = tools.get('env_save').presentCall({ id: 'x', adminWebPassword: 'p', businessBackendPassword: 'q', name: 'n' })
-assert.equal(presented.rawInput.adminWebPassword, '***'); assert.equal(presented.rawInput.businessBackendPassword, '***'); assert.equal(presented.rawInput.name, 'n')
-assert.equal(JSON.stringify(presented).includes('"p"'), false)
-console.log('✓ tools env_list/env_get/env_save/env_open + masking')
+// tools: env_save + env_component_set / env_component_remove
+let out = JSON.parse(await run('env_save', { id: 'test', name: '测试环境', version: 'v1.0' }))
+assert.equal(out.created, true); assert.deepEqual(out.saved.components, []); assert.equal(out.types.length, 5)
+out = JSON.parse(await run('env_component_set', { id: 'test', type: 'admin', url: 'https://admin.test.example.com', webPassword: 'tpw' }))
+assert.deepEqual(out.env.components.map((c) => c.key), ['admin']); assert.equal(out.types.length, 5)
+out = JSON.parse(await run('env_component_set', { id: 'test', type: 'business', url: 'https://test.example.com' }))
+assert.deepEqual(out.env.components.map((c) => c.key), ['admin', 'business'])
+out = JSON.parse(await run('env_component_set', { id: 'test', key: 'business', backendPassword: 'bp', webUsername: 'biz' }))
+assert.equal(out.env.components[1].web.username, 'biz'); assert.equal(out.env.components[1].web.passwordSource, 'admin'); assert.equal(out.env.components[1].backend.passwordSource, 'custom')
+out = JSON.parse(await run('env_component_set', { id: 'test', type: 'server', host: 'dns.test.example.com', port: 53, service: 'DNS' }))
+assert.deepEqual(out.env.components.map((c) => c.key), ['admin', 'business', 'server']); assert.equal(out.env.components[2].account.username, 'root')
+out = JSON.parse(await run('env_component_set', { id: 'test', type: 'bastion', host: '10.1.1.1' }))
+assert.equal(out.env.components[3].typeLabel, '堡垒机'); assert.equal(out.env.components[3].category, 'server', 'extended type follows its category')
+out = JSON.parse(await run('env_component_set', { id: 'test', key: 'business', type: 'tenant' }))
+assert.deepEqual(out.env.components.map((c) => c.key), ['admin', 'tenant', 'server', 'bastion'], 'auto key follows the new type')
+assert.equal(out.env.components[1].url, 'https://test.example.com'); assert.equal(out.env.components[1].web.username, 'biz'), 'same-category type change keeps fields'
+await assert.rejects(run('env_component_set', { id: 'test', key: 'nope', url: 'https://x' }), (e) => e.code === 'env/component-not-found' && e.status === 404)
+await assert.rejects(run('env_component_set', { id: 'test', key: 'admin', type: 'server' }), (e) => e.code === 'env/missing-field', 'changing a web component into a server requires a host')
+await assert.rejects(run('env_component_set', { id: 'missing-env', type: 'admin' }), (e) => e.code === 'env/not-found')
+out = JSON.parse(await run('env_component_remove', { id: 'test', key: 'server' }))
+assert.deepEqual(out.env.components.map((c) => c.key), ['admin', 'tenant', 'bastion'])
+assert.equal(creds.get('envmanager/test').payload.components.server, undefined)
+await assert.rejects(run('env_component_remove', { id: 'test', key: 'server' }), (e) => e.code === 'env/component-not-found')
+assert.deepEqual(creds.get('envmanager/test').payload, { components: { admin: { webPassword: 'tpw' }, tenant: { backendPassword: 'bp' } } }, 'passwords follow the renamed component; removed server secrets are gone')
+console.log('✓ tools env_save / env_component_set / env_component_remove')
 
-// env_settings — defaults are configurable
-out = await tools.get('env_settings').execute({}, exec)
-assert.deepEqual(JSON.parse(out).settings, DEFAULTS_VIEW)
-out = await tools.get('env_settings').execute({ backendUsername: 'svc', backendPassword: 'be-default' }, exec)
-assert.deepEqual(JSON.parse(out).settings, { ...DEFAULTS_VIEW, backendUsername: 'svc', hasDefaultBackendPassword: true })
-assert.deepEqual(creds.get('envmanager/defaults'), { kind: 'grant', payload: { backendPassword: 'be-default' } })
-out = await tools.get('env_get').execute({ id: 'test' }, exec)
-assert.equal(JSON.parse(out).env.planes.admin.backend.username, 'svc'); assert.equal(JSON.parse(out).env.planes.admin.backend.passwordSource, 'config', 'default backend password wins over admin web password')
-assert.equal(JSON.parse(out).settings.backendUsername, 'svc')
-out = await tools.get('env_settings').execute({ webUsername: '' }, exec)
-assert.equal(JSON.parse(out).settings.webUsername, 'admin', 'empty string restores built-in default')
-out = await tools.get('env_settings').execute({ backendPassword: '' }, exec)
-assert.equal(JSON.parse(out).settings.hasDefaultBackendPassword, false); assert.equal(creds.has('envmanager/defaults'), false)
-console.log('✓ env_settings')
+// tools: env_list / env_get / env_open + masking
+out = JSON.parse(await run('env_list', {}))
+assert.deepEqual(out.envs.map((e) => e.id), ['test', 'my-dev', 'bare', 'ghost'], 'sorted by name (zh-CN) then id')
+assert.equal(out.settings.webUsername, 'admin'); assert.equal(out.types.length, 5)
+out = JSON.parse(await run('env_get', { id: 'test' }))
+assert.equal(out.env.components[0].web.hasPassword, true); assert.equal(JSON.stringify(out).includes('tpw'), false)
+out = JSON.parse(await run('env_get', { id: 'test', revealSecrets: true }))
+assert.equal(out.env.components[0].web.password, 'tpw'); assert.equal(out.env.components[1].web.password, 'tpw'); assert.equal(out.env.components[1].backend.password, 'bp'); assert.equal(out.env.components[2].typeLabel, '堡垒机'); assert.equal(out.env.components[2].account.password, undefined, 'bastion (server category) has no password set')
+await assert.rejects(run('env_get', { id: 'nope' }), (e) => e.code === 'env/not-found')
+out = await run('env_open', { id: 'my-dev' })
+assert.match(out, /my-dev/); assert.match(out, /\[https:\/\/bi\.dev\.example\.com\](\(https:\/\/bi\.dev\.example\.com\))/); assert.match(out, /报表服务/); assert.match(out, /10\.0\.0\.53:2222/); assert.match(out, /ssh root@10\.0\.0\.53 -p 2222/)
+out = await run('env_open', { id: 'my-dev', component: 'admin' })
+assert.match(out, /admin2\.dev\.example\.com/); assert.doesNotMatch(out, /bi\.dev\.example\.com/)
+out = await run('env_open', { id: 'my-dev', component: 'server' })
+assert.match(out, /ssh root@10\.0\.0\.53 -p 2222/); assert.doesNotMatch(out, /admin2\.dev\.example\.com/)
+await assert.rejects(run('env_open', { id: 'my-dev', component: 'nope' }), (e) => e.code === 'env/component-not-found')
+const masked = tools.get('env_component_set').presentCall({ id: 'test', type: 'admin', webPassword: 'tpw', backendPassword: 'bp', url: 'https://x' })
+assert.equal(masked.rawInput.webPassword, '***'); assert.equal(masked.rawInput.backendPassword, '***'); assert.equal(masked.rawInput.url, 'https://x')
+assert.equal(tools.get('env_settings').presentCall({ backendPassword: 'be-default' }).rawInput.backendPassword, '***')
+console.log('✓ tools env_list / env_get / env_open + masking')
 
-// legacy (v1) record + legacy secrets still read correctly and migrate on save
-envsTable.put('legacy', { id: 'legacy', name: '旧环境', version: 'v0.9.0', businessUrl: 'https://old.example.com', loginUsername: 'olduser', adminUsername: 'root', tags: [], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', history: [] })
+// tools: env_settings — defaults are configurable
+out = JSON.parse(await run('env_settings', {}))
+assert.deepEqual(out.settings, { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: false, hasDefaultServerPassword: false })
+out = JSON.parse(await run('env_settings', { backendUsername: 'svc', backendPassword: 'be-default', serverPassword: 'sp-default' }))
+assert.deepEqual(out.settings, { webUsername: 'admin', backendUsername: 'svc', serverUsername: 'root', hasDefaultBackendPassword: true, hasDefaultServerPassword: true })
+assert.deepEqual(creds.get('envmanager/defaults'), { kind: 'grant', payload: { backendPassword: 'be-default', serverPassword: 'sp-default' } })
+r = await call('GET', '/api/env-manager/envs/test/secrets'); assert.equal(r.body.result.accounts.admin.backend.password, 'be-default'); assert.equal(r.body.result.accounts.admin.backend.passwordSource, 'config')
+r = await call('GET', '/api/env-manager/settings'); assert.equal(r.body.result.settings.backendUsername, 'svc')
+r = await call('POST', '/api/env-manager/settings', { webUsername: '' }); assert.equal(r.body.result.settings.webUsername, 'admin', 'empty username restores builtin default')
+r = await call('POST', '/api/env-manager/settings', { serverPassword: '' }); assert.equal(r.body.result.settings.hasDefaultServerPassword, false)
+assert.deepEqual(creds.get('envmanager/defaults').payload, { backendPassword: 'be-default' })
+r = await call('POST', '/api/env-manager/settings', { backendPassword: '' }); assert.equal(r.body.result.settings.hasDefaultBackendPassword, false)
+assert.equal(creds.get('envmanager/defaults'), undefined)
+r = await call('GET', '/api/env-manager/envs/test/secrets'); assert.equal(r.body.result.accounts.admin.backend.passwordSource, 'admin', 'without default, backend password follows admin web password')
+out = JSON.parse(await run('env_settings', { serverUsername: 'ops' })); assert.equal(out.settings.serverUsername, 'ops')
+out = JSON.parse(await run('env_settings', {})); assert.equal(out.settings.serverUsername, 'ops')
+console.log('✓ env_settings / /settings')
+
+// legacy records (v2 planes, v3 server) migrate on read and normalize on write
+envsTable.put('legacy', { id: 'legacy', name: '旧环境', version: 'v2', businessUrl: 'https://old.example.com', adminUrl: 'https://admin.old.example.com', loginUsername: 'legacyuser', tags: ['old'], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', history: [] })
 creds.set('envmanager/legacy', { kind: 'grant', payload: { loginPassword: 'legacy1', adminPassword: 'legacy2' } })
-out = await tools.get('env_get').execute({ id: 'legacy', revealSecrets: true }, exec)
-let legacy = JSON.parse(out).env
-assert.equal(legacy.planes.admin, undefined, 'no admin url in legacy record'); assert.equal(legacy.missingAdminPassword, true)
-assert.equal(legacy.planes.business.web.username, 'olduser'); assert.equal(legacy.planes.business.web.password, 'legacy1'); assert.equal(legacy.planes.business.web.passwordSource, 'custom')
-assert.equal(legacy.planes.business.backend.username, 'svc'); assert.equal(legacy.planes.business.backend.password, 'legacy2', 'defaults cleared earlier → falls back to admin web password'); assert.equal(legacy.planes.business.backend.passwordSource, 'admin')
-out = await tools.get('env_save').execute({ id: 'legacy', adminUrl: 'https://admin.old.example.com', businessBackendPassword: 'ob' }, exec)
-legacy = JSON.parse(out).saved
-assert.equal(legacy.planes.admin.web.username, 'root'); assert.equal(legacy.planes.admin.web.hasPassword, true); assert.equal(legacy.planes.admin.web.passwordSource, 'custom'); assert.equal(legacy.planes.admin.web.password, undefined, 'save result never reveals passwords')
-assert.equal(legacy.missingAdminPassword, false)
-const stored = envsTable.get('legacy')
-assert.equal(stored.loginUsername, undefined); assert.equal(stored.adminUsername, undefined)
-assert.equal(stored.businessWebUsername, 'olduser'); assert.equal(stored.adminWebUsername, 'root')
-assert.deepEqual(creds.get('envmanager/legacy'), { kind: 'grant', payload: { web: { admin: 'legacy2', business: 'legacy1' }, backend: { business: 'ob' }, server: {} } })
-console.log('✓ legacy record migration')
+r = await call('GET', '/api/env-manager/envs/legacy'); assert.equal(r.status, 200)
+env = r.body.result.env
+assert.deepEqual(env.components.map((c) => [c.key, c.type, c.url]), [['business', 'business', 'https://old.example.com'], ['admin', 'admin', 'https://admin.old.example.com']])
+assert.equal(env.components[0].web.username, 'legacyuser'); assert.equal(env.components[0].web.passwordSource, 'custom')
+r = await call('GET', '/api/env-manager/envs/legacy/secrets')
+assert.equal(r.body.result.accounts.business.web.password, 'legacy1'); assert.equal(r.body.result.accounts.admin.web.password, 'legacy2')
+r = await call('POST', '/api/env-manager/envs/legacy', { note: 'migrated' }); assert.equal(r.status, 200)
+assert.ok(Array.isArray(envsTable.get('legacy').components)); assert.equal(envsTable.get('legacy').businessUrl, undefined)
+assert.deepEqual(creds.get('envmanager/legacy').payload, { components: { business: { webPassword: 'legacy1' }, admin: { webPassword: 'legacy2' } } })
+envsTable.put('dns', { id: 'dns', name: 'DNS', version: 'v9', kind: 'server', host: '192.168.1.53', access: 'ssh', service: 'DNS', serverUsername: 'ops', tags: [], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', history: [] })
+creds.set('envmanager/dns', { kind: 'grant', payload: { web: {}, backend: {}, server: { password: 'rootpw' } } })
+r = await call('GET', '/api/env-manager/envs/dns')
+env = r.body.result.env
+assert.deepEqual(env.components.map((c) => [c.key, c.type, c.host, c.service, c.access]), [['server', 'server', '192.168.1.53', 'DNS', 'ssh']])
+assert.equal(env.components[0].account.username, 'ops'); assert.equal(env.components[0].account.passwordSource, 'custom')
+r = await call('GET', '/api/env-manager/envs/dns/secrets'); assert.equal(r.body.result.accounts.server.server.password, 'rootpw')
+envsTable.put('broken', { id: 'broken' })
+const originalWarn = console.warn
+console.warn = () => {}
+out = JSON.parse(await run('env_list', {}))
+assert.equal(out.envs.some((e) => e.id === 'broken'), false, 'unparseable records are skipped')
+console.log('✓ legacy record migration (v2 planes, v3 server), broken record skipped')
 
-// ---- server kind ----
-r = await call('POST', '/api/env-manager/envs', { id: 'dns', name: 'DNS 服务器', kind: 'server' })
-assert.equal(r.status, 400); assert.equal(r.body.code, 'env/missing-field', 'host required')
-r = await call('POST', '/api/env-manager/envs', { id: 'dns', name: 'DNS 服务器', kind: 'server', host: 'http://192.168.1.53/', port: 70000 })
-assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-host')
-r = await call('POST', '/api/env-manager/envs', { id: 'dns', name: 'DNS 服务器', kind: 'server', host: 'dns.internal.example.com:53', service: 'DNS / DHCP', serverPassword: 'dnspw', tags: 'infra' })
-assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.result.created, true)
-const dns = r.body.result.env
-assert.equal(dns.kind, 'server'); assert.equal(dns.kindLabel, '服务器'); assert.equal(dns.planes, undefined)
-assert.equal(dns.server.host, 'dns.internal.example.com'); assert.equal(dns.server.port, 53); assert.equal(dns.server.access, 'ssh'); assert.equal(dns.server.accessLabel, 'SSH'); assert.equal(dns.server.service, 'DNS / DHCP')
-assert.deepEqual(dns.server.account, { username: 'root', usernameSource: 'default', hasPassword: true, passwordSource: 'custom' })
-assert.equal(JSON.stringify(dns).includes('dnspw'), false)
-assert.deepEqual(creds.get('envmanager/dns'), { kind: 'grant', payload: { web: {}, backend: {}, server: { password: 'dnspw' } } })
-assert.equal(envsTable.get('dns').businessUrl, undefined, 'server record has no plane urls')
-r = await call('GET', '/api/env-manager/envs/dns/secrets')
-assert.deepEqual(r.body.result.accounts, { server: { username: 'root', password: 'dnspw', source: 'custom' } })
-// server password does NOT inherit; default server password is configurable
-await call('POST', '/api/env-manager/envs', { id: 'jump', name: '跳板机', kind: 'server', host: '10.0.0.1', access: 'rdp' })
-r = await call('GET', '/api/env-manager/envs/jump/secrets'); assert.deepEqual(r.body.result.accounts, { server: { username: 'root', password: null, source: 'none' } })
-r = await call('POST', '/api/env-manager/settings', { serverPassword: 'infra-default', serverUsername: 'ops' })
-assert.deepEqual(r.body.result.settings, { ...DEFAULTS_VIEW, backendUsername: 'svc', serverUsername: 'ops', hasDefaultServerPassword: true })
-assert.deepEqual(creds.get('envmanager/defaults'), { kind: 'grant', payload: { serverPassword: 'infra-default' } })
-r = await call('GET', '/api/env-manager/envs/jump/secrets'); assert.deepEqual(r.body.result.accounts, { server: { username: 'ops', password: 'infra-default', source: 'config' } })
-// update server: consoleUrl switches default access, explicit access wins
-r = await call('POST', '/api/env-manager/envs/dns', { consoleUrl: 'https://dns.internal.example.com:8443/', access: 'other', serverUsername: 'bind' })
-assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.result.env.server.access, 'other'); assert.equal(envsTable.get('dns').serverUsername, 'bind', 'raw username stored on record')
-assert.equal(r.body.result.env.server.account.username, 'bind'); assert.equal(r.body.result.env.server.account.usernameSource, 'custom')
-// switch server → web requires admin web password; web → server drops plane secrets
-r = await call('POST', '/api/env-manager/envs/dns', { kind: 'web', businessUrl: 'https://dns-web.example.com', adminUrl: 'https://dns-admin.example.com' })
-assert.equal(r.status, 400); assert.equal(r.body.code, 'env/admin-password-required')
-r = await call('POST', '/api/env-manager/envs/dns', { kind: 'web', businessUrl: 'https://dns-web.example.com', adminUrl: 'https://dns-admin.example.com', adminWebPassword: 'webpw' })
-assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.result.env.kind, 'web'); assert.equal(r.body.result.env.server, undefined); assert.equal(r.body.result.env.planes.admin.web.passwordSource, 'custom')
-assert.deepEqual(creds.get('envmanager/dns'), { kind: 'grant', payload: { web: { admin: 'webpw' }, backend: {}, server: {} } }, 'server password dropped on switch')
-r = await call('POST', '/api/env-manager/envs/dns', { kind: 'server', host: '10.9.9.9' })
-assert.equal(r.status, 200); assert.equal(r.body.result.env.kind, 'server'); assert.equal(r.body.result.env.planes, undefined); assert.equal(r.body.result.env.server.account.username, 'ops')
-assert.deepEqual(creds.get('envmanager/dns'), { kind: 'grant', payload: { web: {}, backend: {}, server: {} } }, 'plane passwords dropped on switch')
-console.log('✓ server kind via HTTP (create / secrets / settings / update / kind switch)')
-
-// tools for server kind
-out = await tools.get('env_open').execute({ id: 'jump' }, exec)
-assert.ok(out.includes('服务器'), out); assert.ok(out.includes('- 主机：10.0.0.1')); assert.ok(out.includes('登录方式：远程桌面')); assert.ok(out.includes('`mstsc /v:10.0.0.1`'), out)
-out = await tools.get('env_open').execute({ id: 'dns', plane: 'business' }, exec).catch((e) => e.code)
-assert.equal(out, 'env/plane-missing', 'plane param rejected for servers')
-out = await tools.get('env_get').execute({ id: 'dns', revealSecrets: true }, exec)
-assert.equal(JSON.parse(out).env.server.account.password, 'infra-default', 'no own password → default server password'); assert.equal(JSON.parse(out).env.server.account.passwordSource, 'config')
-out = await tools.get('env_save').execute({ id: 'ntp', name: 'NTP 服务器', kind: 'server', host: 'ntp.example.com', port: 123, serverPassword: 'ntppw' }, exec)
-assert.equal(JSON.parse(out).created, true); assert.equal(JSON.parse(out).saved.server.port, 123)
-out = await tools.get('env_open').execute({ id: 'ntp' }, exec)
-assert.ok(out.includes('- 主机：ntp.example.com:123'), out); assert.ok(out.includes('`ssh ops@ntp.example.com -p 123`'), out)
-out = await tools.get('env_settings').execute({ serverPassword: '' }, exec)
-assert.equal(JSON.parse(out).settings.hasDefaultServerPassword, false); assert.equal(creds.has('envmanager/defaults'), false)
-const slash = commands.get('env')
-let srvRes = await slash.handler({ rawInput: '' }); assert.match(srvRes.text, /服务器 ops/, 'list header shows default server account'); assert.match(srvRes.text, /- jump  跳板机.*服务器  10\.0\.0\.1  远程桌面/s)
-srvRes = await slash.handler({ rawInput: 'ntp --reveal' }); assert.match(srvRes.text, /主机：ntp\.example\.com:123/); assert.match(srvRes.text, /登录方式：SSH/); assert.match(srvRes.text, /密码：ntppw/); assert.match(srvRes.text, /登录命令：ssh ops@ntp\.example\.com -p 123/)
-console.log('✓ server kind tools + /env')
-
-// ---- /env command ----
-const cmd = commands.get('env')
-let res = await cmd.handler({ rawInput: '' }); assert.equal(res.kind, 'success'); assert.match(res.text, /my-dev/); assert.match(res.text, /默认账号/); assert.match(res.text, /legacy/); assert.doesNotMatch(res.text, /⚠ 缺少管理面 Web 密码/, 'legacy env already migrated')
-assert.equal(res.text.includes('adminpw'), false)
-res = await cmd.handler({ rawInput: 'my-dev' }); assert.equal(res.kind, 'success'); assert.match(res.text, /--reveal/); assert.equal(res.text.includes('adminpw'), false)
-res = await cmd.handler({ rawInput: 'my-dev --reveal' }); assert.equal(res.kind, 'success'); assert.match(res.text, /adminpw/); assert.match(res.text, /同管理面 Web 密码/)
-res = await cmd.handler({ rawInput: 'missing' }); assert.equal(res.kind, 'error')
+// /env command
+const envCommand = commands.get('env')
+assert.equal(envCommand.name, 'env')
+let cmd = await envCommand.handler({ rawInput: '' })
+console.warn = originalWarn
+assert.equal(cmd.kind, 'success'); assert.match(cmd.text, /环境列表（\d+）/); assert.match(cmd.text, /默认账号：Web admin，后端 svc，服务器 ops/)
+assert.match(cmd.text, /- my-dev  改名  \[v1\.1\.0\]/); assert.match(cmd.text, /业务面 https:\/\/dev\.example\.com ｜ 管理面 https:\/\/admin2\.dev\.example\.com ｜ 服务器 10\.0\.0\.53:2222 ｜ 业务面 https:\/\/bi\.dev\.example\.com/)
+assert.match(cmd.text, /- dns  DNS  \[v9\]\n    服务器 192\.168\.1\.53/); assert.match(cmd.text, /- bare  空环境\n    （尚无内容）/)
+cmd = await envCommand.handler({ rawInput: 'test' })
+assert.equal(cmd.kind, 'success'); assert.match(cmd.text, /^test  测试环境  版本 v1\.0/)
+assert.match(cmd.text, /\[admin\] 管理面\n     地址：https:\/\/admin\.test\.example\.com\n     Web 账号：admin（默认）  密码：••••••••（自定义）\n     后端账号：svc（默认）  密码：••••••••（同管理面 Web 密码）/)
+assert.match(cmd.text, /\[bastion\] 堡垒机/); assert.doesNotMatch(cmd.text, /tpw/)
+cmd = await envCommand.handler({ rawInput: 'test --reveal' })
+assert.match(cmd.text, /密码：tpw（自定义）/); assert.match(cmd.text, /密码：bp（自定义）/); assert.doesNotMatch(cmd.text, /••••••••（自定义）/)
+cmd = await envCommand.handler({ rawInput: 'dns --reveal' })
+assert.match(cmd.text, /系统账号：ops  密码：rootpw（自定义）/); assert.match(cmd.text, /登录命令：ssh ops@192\.168\.1\.53/)
+cmd = await envCommand.handler({ rawInput: 'nope' })
+assert.equal(cmd.kind, 'error'); assert.match(cmd.text, /nope/)
 console.log('✓ /env command (list / detail / --reveal / error)')
 
-// delete via HTTP removes credentials too (defaults record stays)
-r = await call('DELETE', '/api/env-manager/envs/my-dev')
-assert.equal(r.status, 200); assert.equal(envsTable.kv.has('my-dev'), false); assert.equal(creds.has('envmanager/my-dev'), false); assert.equal(creds.has('envmanager/defaults'), false)
+// DELETE removes record + credentials
+assert.ok(creds.get('envmanager/test'))
+r = await call('DELETE', '/api/env-manager/envs/test'); assert.equal(r.status, 200); assert.deepEqual(r.body.result, { id: 'test' })
+assert.equal(envsTable.get('test'), undefined); assert.equal(creds.get('envmanager/test'), undefined)
+r = await call('DELETE', '/api/env-manager/envs/test'); assert.equal(r.status, 404); assert.equal(r.body.code, 'env/not-found')
+out = JSON.parse(await run('env_delete', { id: 'bare' })); assert.deepEqual(out, { deleted: 'bare' })
 console.log('✓ DELETE /envs/:id removes record + credentials')
 
 console.log('\nALL INTEGRATION TESTS PASSED')

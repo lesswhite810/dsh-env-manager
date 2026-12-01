@@ -1,56 +1,56 @@
-/**
- * dsh-env-manager — Host half.
- *
- * 环境管理插件：
- *  - 环境分两类（kind）：
- *      web    应用/系统：业务面(business，必需)、管理面(admin，必需)、租户面(tenant，可选)；
- *             每个面都有两套账号：Web 登录账号（默认 admin）与后端账号（默认 sopuser）；
- *             管理面 Web 密码必填；业务面 / 租户面 Web 密码留空则与管理面一致；
- *             后端密码留空则取「默认后端密码」（可在设置中配置），再回退到管理面 Web 密码；
- *      server 单机服务器（如 DNS / 文件服务器）：只有主机地址（IP / 域名，可选端口）、
- *             登录方式（SSH / 远程桌面 / Web 控制台）、服务说明，以及一套系统账号（默认 root，密码可选）；
- *  - 版本管理：`version` 字段 + 版本历史 `history[]`（版本变化时旧版本入历史）；
- *  - 用户名随环境元数据存于 storageDomain（domain `envmanager` / table `envs`），
- *    密码存 credentials（grant record，key = `envmanager/<envId>`），不进入插件配置，也不进入会话；
- *    默认账号存 table `settings`，默认密码存 credentials `envmanager/defaults`；
- *  - 对外：Agent 工具 env_list / env_get / env_save / env_delete / env_open / env_settings，
- *    斜杠命令 `/env [id]`，HTTP 前缀路由 `/api/env-manager`（GUI 面板使用）。
- */
+/* @local/dsh-env-manager — Host half.
+ * 环境管理：一个环境 = 基本信息（名称 / 版本 / 标签 / 备注 / 版本历史）+ 若干「环境内容」组件。
+ *   内置类型：管理面 admin、业务面 business、租户面 tenant（web 类：地址 + Web 登录账号 + 后端账号）、
+ *            服务器 server（server 类：主机 / 端口 / 登录方式 / Web 控制台 / 服务说明 + 系统账号）。
+ *   可通过插件配置 extraTypes 扩展类型（key / label / category = web | server）。
+ *   每个环境可包含任意多个组件（同一类型也可多个）；新建环境时默认带一个「服务器」组件，可改为其他类型或继续添加。
+ *   管理面 / 业务面不做必填校验：地址、账号、密码都可为空；只有填写了的内容才做格式校验（http(s) 地址、主机格式、端口范围）。
+ * 账号规则：Web 账号默认 admin、后端账号默认 sopuser、服务器系统账号默认 root（均可在「默认账号」中修改）；
+ *   Web 密码留空 = 同第一个设置了密码的管理面；后端密码留空 = 默认后端密码 → 管理面 Web 密码；服务器密码留空 = 默认服务器密码。
+ * 密码保存在 DSH 凭据存储（credentials），列表 / 工具默认不返回明文。 */
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { credentialKey } from '@deepseek-ai/dsh-credentials'
+import Schema from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 
 export const name = 'env-manager'
 export const inject = ['tools', 'storageDomain', 'credentials']
-
-/** Client 面板调用的 HTTP 前缀（经 `connection.requestRejection` 做 Host/Origin/登录校验；旧版本退回自带围栏）。 */
 export const API_PREFIX = '/api/env-manager'
+
+/** 插件配置：扩展环境内容类型 */
+export const Config = Schema.object({
+  extraTypes: Schema.array(Schema.object({
+    key: Schema.string().description('类型标识：小写字母开头，仅含小写字母、数字、连字符，例如 bastion'),
+    label: Schema.string().description('显示名称，例如 堡垒机'),
+    category: Schema.string().description('类别：web = 地址 + Web 登录 / 后端账号；server = 主机 + 系统账号').default('web'),
+  })).description('扩展的环境内容类型（内置：管理面 admin、业务面 business、租户面 tenant、服务器 server）').default([]),
+})
+
 const CREDENTIAL_SCOPE = 'envmanager'
 const DEFAULTS_KEY = 'defaults'
 const SETTINGS_KEY = 'default'
-/** 与 credential key 分段语法一致：小写字母开头，仅小写字母 / 数字 / 连字符。 */
+
 const ID_RE = /^[a-z][a-z0-9-]*$/
 const MAX_ID_LENGTH = 64
 const MAX_HISTORY = 50
+const MAX_COMPONENTS = 64
 const MAX_BODY_BYTES = 1024 * 1024
 
-const PLANE_KEYS = ['business', 'admin', 'tenant']
-const PLANE_LABELS = { business: '业务面', admin: '管理面', tenant: '租户面' }
-const ACCOUNT_KINDS = { web: 'Web', backend: 'Backend' }
-/** 环境类型：web = 应用/系统（有三个面）；server = 单机服务器（只有主机地址）。 */
-export const ENV_KINDS = ['web', 'server']
-export const ENV_KIND_LABELS = { web: '应用/系统', server: '服务器' }
-/** 服务器登录方式。 */
+export const BUILTIN_TYPES = Object.freeze([
+  Object.freeze({ key: 'admin', label: '管理面', category: 'web' }),
+  Object.freeze({ key: 'business', label: '业务面', category: 'web' }),
+  Object.freeze({ key: 'tenant', label: '租户面', category: 'web' }),
+  Object.freeze({ key: 'server', label: '服务器', category: 'server' }),
+])
+export const CATEGORIES = ['web', 'server']
 export const SERVER_ACCESS_KEYS = ['ssh', 'rdp', 'web', 'other']
 export const SERVER_ACCESS_LABELS = { ssh: 'SSH', rdp: '远程桌面', web: 'Web 控制台', other: '其他' }
-/** 合法主机地址：IPv4 / 域名 / 带方括号的 IPv6；不允许协议、路径、空白。 */
+export const DEFAULT_SETTINGS = Object.freeze({ webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' })
+export const DEFAULT_COMPONENT = Object.freeze({ type: 'server' })
+
 const HOST_RE = /^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])$/
 
-/** 内置默认账号（可在「设置」中覆盖）。 */
-export const DEFAULT_SETTINGS = Object.freeze({ webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' })
-
-/** 带 HTTP 状态码的业务错误；工具侧表现为普通错误结果。 */
 export class EnvError extends Error {
   constructor(code, message, status = 400) {
     super(message)
@@ -61,48 +61,40 @@ export class EnvError extends Error {
 }
 
 // ---------------------------------------------------------------------------
-// 数据模型（zod：storageDomain 的记录 schema）
+// 数据结构
 // ---------------------------------------------------------------------------
+const historyEntrySchema = z.object({ version: z.string(), note: z.string().optional(), at: z.string() }).strict()
 
-const historyEntrySchema = z.object({
-  version: z.string(),
-  note: z.string().optional(),
-  at: z.string(),
-}).strict()
-
-/**
- * 环境记录（v3）。只保存「自定义」的用户名；留空时读取阶段按默认规则解析。
- * kind=server 时只有 host / port / access / consoleUrl / service / serverUsername；
- * adminUrl / loginUsername / adminUsername 对旧版（v1）记录保持可选，读取时兼容、下次保存时迁移。
- */
-export const envSchema = z.object({
-  id: z.string().min(1).max(MAX_ID_LENGTH),
-  name: z.string().min(1),
-  kind: z.enum(['web', 'server']).default('web'),
-  version: z.string(),
-  businessUrl: z.string().min(1).optional(),
-  adminUrl: z.string().min(1).optional(),
-  tenantUrl: z.string().min(1).optional(),
-  businessWebUsername: z.string().optional(),
-  adminWebUsername: z.string().optional(),
-  tenantWebUsername: z.string().optional(),
-  businessBackendUsername: z.string().optional(),
-  adminBackendUsername: z.string().optional(),
-  tenantBackendUsername: z.string().optional(),
-  loginUsername: z.string().optional(),
-  adminUsername: z.string().optional(),
-  host: z.string().min(1).optional(),
+/** 环境内容组件：web 类用 url / webUsername / backendUsername；server 类用 host / port / access / consoleUrl / service / serverUsername */
+const componentSchema = z.object({
+  key: z.string().regex(ID_RE),
+  type: z.string().min(1),
+  name: z.string().optional(),
+  url: z.string().optional(),
+  webUsername: z.string().optional(),
+  backendUsername: z.string().optional(),
+  host: z.string().optional(),
   port: z.number().int().min(1).max(65535).optional(),
   access: z.enum(['ssh', 'rdp', 'web', 'other']).optional(),
-  consoleUrl: z.string().min(1).optional(),
+  consoleUrl: z.string().optional(),
   service: z.string().optional(),
   serverUsername: z.string().optional(),
+}).strict()
+
+export const envSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  version: z.string(),
   note: z.string().optional(),
   tags: z.array(z.string()).default([]),
+  components: z.array(componentSchema).default([]),
   createdAt: z.string(),
   updatedAt: z.string(),
   history: z.array(historyEntrySchema).default([]),
 }).strict()
+
+/** 存储层只做最低限度的校验（历史版本的记录形状各不相同），真正的迁移与校验在 migrateEnv 中完成 */
+const storedEnvSchema = z.object({ id: z.string().min(1) }).passthrough()
 
 export const settingsSchema = z.object({
   webUsername: z.string().min(1),
@@ -112,49 +104,67 @@ export const settingsSchema = z.object({
 
 export const envDomain = defineDomain({
   name: 'envmanager',
-  version: 3,
-  compatibleVersions: [1, 2],
-  tables: {
-    envs: domainTable(envSchema),
-    settings: domainTable(settingsSchema),
-  },
+  version: 4,
+  compatibleVersions: [1, 2, 3],
+  tables: { envs: domainTable(storedEnvSchema), settings: domainTable(settingsSchema) },
 })
 
 // ---------------------------------------------------------------------------
-// 纯函数（便于单测）
+// 类型注册表
 // ---------------------------------------------------------------------------
-
-/** 把任意输入归一化为合法环境 ID；无法归一化时抛 EnvError。 */
-export function slugifyId(raw) {
-  const s = String(raw ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/[\s_]+/g, '-')
-    .replace(/[^a-z0-9-]/g, '')
-    .replace(/-{2,}/g, '-')
-    .replace(/^-+|-+$/g, '')
-  if (!ID_RE.test(s) || s.length > MAX_ID_LENGTH) {
-    throw new EnvError(
-      'env/invalid-id',
-      `无法从 ${JSON.stringify(raw)} 生成环境 ID：需小写字母开头，仅含小写字母、数字、连字符，且不超过 ${MAX_ID_LENGTH} 个字符（示例：dev、test、uat、prod）。`,
-    )
-  }
-  return s
+/** 内置类型 + 插件配置中的扩展类型（key 唯一） */
+export function resolveTypes(extra) {
+  const types = BUILTIN_TYPES.map((t) => ({ ...t }))
+  const seen = new Set(types.map((t) => t.key))
+  const list = Array.isArray(extra) ? extra : []
+  list.forEach((raw, index) => {
+    const item = raw && typeof raw === 'object' ? raw : {}
+    const key = String(item.key ?? '').trim()
+    const label = String(item.label ?? '').trim()
+    const category = String(item.category ?? 'web').trim() || 'web'
+    if (!key && !label) return
+    if (!ID_RE.test(key) || key.length > MAX_ID_LENGTH) {
+      throw new EnvError('env/invalid-type', `extraTypes[${index}] 的 key "${key}" 不合法：需以小写字母开头，仅含小写字母、数字、连字符。`)
+    }
+    if (!label) throw new EnvError('env/invalid-type', `extraTypes[${index}]（${key}）缺少显示名称 label。`)
+    if (!CATEGORIES.includes(category)) throw new EnvError('env/invalid-type', `extraTypes[${index}]（${key}）的 category "${category}" 无效，只能是 web 或 server。`)
+    if (seen.has(key)) throw new EnvError('env/invalid-type', `extraTypes[${index}] 的 key "${key}" 与内置类型或其他扩展类型重复。`)
+    seen.add(key)
+    types.push({ key, label, category, builtin: false })
+  })
+  return types
 }
 
-/** 去掉值为 undefined 的键，保证存储 / 序列化形状稳定。 */
+const typesView = (types) => types.map((t) => ({ key: t.key, label: t.label, category: t.category, builtin: t.builtin !== false }))
+
+// ---------------------------------------------------------------------------
+// 纯函数
+// ---------------------------------------------------------------------------
+export function slugifyId(raw) {
+  const source = String(raw ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-')
+  const id = source.replace(/[^a-z0-9-]/g, '').replace(/-{2,}/g, '-').replace(/^-|-$/g, '')
+  if (!ID_RE.test(id)) throw new EnvError('env/invalid-id', `环境标识 "${raw}" 不合法：需以小写字母开头，仅含小写字母、数字、连字符。`)
+  if (id.length > MAX_ID_LENGTH) throw new EnvError('env/invalid-id', `环境标识过长（最多 ${MAX_ID_LENGTH} 个字符）。`)
+  return id
+}
+
 export function compact(obj) {
-  const out = {}
-  for (const [key, value] of Object.entries(obj)) {
-    if (value !== undefined) out[key] = value
-  }
-  return out
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined))
 }
 
 function cleanOptional(value) {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed ? trimmed : undefined
+  if (value === undefined || value === null) return undefined
+  const text = String(value).trim()
+  return text ? text : undefined
+}
+
+/** undefined = 保持原值；其他 = 清洗后覆盖（空字符串 / 空白 = 清除） */
+function pickOptional(value, fallback) {
+  return value === undefined ? fallback : cleanOptional(value)
+}
+
+function pickString(value, fallback) {
+  return value === undefined ? fallback : String(value ?? '').trim()
 }
 
 function isHttpUrl(value) {
@@ -167,364 +177,365 @@ function isHttpUrl(value) {
 }
 
 function parseTags(raw) {
-  if (raw === undefined) return undefined
-  const list = Array.isArray(raw) ? raw : String(raw).split(/[,，\n]/)
-  return [...new Set(list.map((item) => String(item).trim()).filter(Boolean))]
+  if (Array.isArray(raw)) return raw.map((t) => String(t).trim()).filter(Boolean)
+  return String(raw ?? '').split(/[,，\s]+/).map((t) => t.trim()).filter(Boolean)
 }
 
-/** 旧版（v1）用户名 → v2 字段：loginUsername 用于业务面 / 租户面 Web，adminUsername 用于管理面 Web。 */
-function legacyUsernames(current) {
-  if (!current) return {}
-  const login = cleanOptional(current.loginUsername)
-  const admin = cleanOptional(current.adminUsername)
-  return compact({
-    businessWeb: login,
-    tenantWeb: login,
-    adminWeb: admin,
-  })
-}
-
-/** 环境类型；旧记录没有 kind，视为 web。 */
-export function envKind(env) {
-  return env?.kind === 'server' ? 'server' : 'web'
-}
-
-/**
- * 归一化服务器主机地址：允许 `host:port`（非 IPv6 字面量）拆成 host + port；去掉空白与方括号外的不合法字符。
- * 返回 { host, port }；不合法时抛 EnvError('env/invalid-host')。
- */
+/** 解析主机地址：IP / 域名（可带端口；IPv6 用方括号） */
 export function normalizeHost(raw) {
-  const text = String(raw ?? '').trim()
+  const text = String(raw ?? '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
   if (!text) throw new EnvError('env/invalid-host', '主机地址不能为空。')
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(String(raw).trim()) || /[\s/\\@#?]/.test(text)) {
+    throw new EnvError('env/invalid-host', `主机地址 "${raw}" 不合法：只填 IP 或域名（IPv6 用方括号，如 [::1]），不含协议与路径；Web 控制台请用 consoleUrl。`)
+  }
   let host = text
   let port
-  const v6 = text.match(/^\[([0-9A-Fa-f:.]+)\](?::(\d{1,5}))?$/)
-  if (v6) {
-    host = `[${v6[1]}]`
-    port = v6[2] ? Number(v6[2]) : undefined
+  const bracket = /^\[([0-9A-Fa-f:.]+)\](?::(\d{1,5}))?$/.exec(text)
+  if (bracket) {
+    host = `[${bracket[1]}]`
+    port = bracket[2] ? Number(bracket[2]) : undefined
   } else {
-    const withPort = text.match(/^(.+):(\d{1,5})$/)
-    if (withPort && !withPort[1].includes(':')) {
-      host = withPort[1]
-      port = Number(withPort[2])
+    const inline = /^([^:]+):(\d{1,5})$/.exec(text)
+    if (inline) {
+      host = inline[1]
+      port = Number(inline[2])
     }
   }
   if (!HOST_RE.test(host)) {
-    throw new EnvError(
-      'env/invalid-host',
-      `主机地址 ${JSON.stringify(raw)} 不合法：只填 IP 或域名（IPv6 用方括号，如 [::1]），不含协议、路径；端口请用 port 字段，Web 控制台请用 consoleUrl。`,
-    )
+    throw new EnvError('env/invalid-host', `主机地址 "${raw}" 不合法：只填 IP 或域名（IPv6 用方括号，如 [::1]），不含协议与路径；端口请用 port 字段，Web 控制台请用 consoleUrl。`)
   }
-  if (port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535)) {
+  if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) {
     throw new EnvError('env/invalid-port', `端口 ${port} 不在 1–65535 范围内。`)
   }
   return port === undefined ? { host } : { host, port }
 }
 
+function parsePort(value, previous) {
+  if (value === undefined) return previous
+  const text = cleanOptional(value)
+  if (text === undefined) return undefined
+  const port = Number(text)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new EnvError('env/invalid-port', `端口 "${text}" 不在 1–65535 范围内。`)
+  return port
+}
+
+function guessCategory(component) {
+  const c = component || {}
+  return c.host !== undefined || c.port !== undefined || c.access !== undefined || c.consoleUrl !== undefined || c.service !== undefined || c.serverUsername !== undefined
+    ? 'server'
+    : 'web'
+}
+
+const isAutoKeyOf = (key, type) => key === type || new RegExp(`^${type}-\\d+$`).test(key)
+
 /**
- * 由「当前环境 + 保存输入」计算下一版本的环境记录（纯函数）。
- * 语义：省略 = 保持不变；空字符串 "" = 清空（必填字段清空会报错）。
- * 只处理元数据（地址、用户名、版本、备注、标签）；密码由 store 写入 credentials。
+ * 计算新的组件列表（整体替换语义）。
+ * - 带 key 且存在于 prevList：更新该组件（省略的字段保持不变，'' = 清除）；改类型时：同类别保留字段，跨类别只保留名称；
+ *   若 key 是旧类型的自动编号（如 server / server-2）则按新类型重新编号，密码随组件迁移。
+ * - 不带 key：新增组件，自动编号（type / type-2 …）。
+ * 返回 { components, keyMap（新 key → 旧 key）, inputKeys（与输入列表一一对应的结果 key） }。
  */
-export function computeNextEnv(current, input, now = new Date().toISOString()) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    throw new EnvError('env/invalid-input', '保存内容必须是对象。')
+export function computeComponents(prevList, inputList, types = BUILTIN_TYPES) {
+  if (!Array.isArray(inputList)) throw new EnvError('env/invalid-input', 'components 必须是数组。')
+  if (inputList.length > MAX_COMPONENTS) throw new EnvError('env/invalid-input', `单个环境最多 ${MAX_COMPONENTS} 个内容。`)
+  const known = new Map(types.map((t) => [t.key, t]))
+  const categoryOf = (c) => (known.get(c.type) || {}).category || guessCategory(c)
+  const prev = Array.isArray(prevList) ? prevList : []
+  const referenced = new Set(inputList.map((item) => (item && typeof item === 'object' && item.key !== undefined ? String(item.key).trim() : '')).filter(Boolean))
+  const used = new Set()
+  const autoKey = (type) => {
+    const free = (candidate) => !used.has(candidate) && !referenced.has(candidate)
+    if (free(type)) return type
+    let n = 2
+    while (!free(`${type}-${n}`)) n += 1
+    return `${type}-${n}`
   }
-  const id = slugifyId(input.id ?? current?.id)
-  // input[key] === undefined → 保持；否则取清洗后的值（可能为 undefined = 清空）
-  const set = (key, fallback) => (input[key] === undefined ? fallback : cleanOptional(input[key]))
+  const components = []
+  const keyMap = {}
+  const inputKeys = []
+  for (const item of inputList) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new EnvError('env/invalid-input', '每个环境内容必须是对象。')
+    const refKey = item.key === undefined ? '' : String(item.key).trim()
+    const existing = refKey ? prev.find((c) => c.key === refKey) : undefined
+    if (refKey && !existing && item.type === undefined) {
+      throw new EnvError('env/component-not-found', `环境内容 "${refKey}" 不存在；新增内容请提供 type（可选：${types.map((t) => t.key).join(' / ')}）。`)
+    }
+    const type = item.type === undefined ? existing.type : String(item.type ?? '').trim()
+    if (!known.has(type)) {
+      throw new EnvError('env/unknown-type', `未知的环境内容类型 "${type}"，可用：${types.map((t) => `${t.key}（${t.label}）`).join('、')}。`)
+    }
+    const def = known.get(type)
+    let key = existing ? existing.key : autoKey(type)
+    if (existing && type !== existing.type && isAutoKeyOf(existing.key, existing.type)) key = autoKey(type)
+    if (used.has(key)) throw new EnvError('env/duplicate-key', `环境内容标识 "${key}" 重复。`)
+    used.add(key)
+    if (existing) keyMap[key] = existing.key
+    inputKeys.push(key)
 
-  const name = set('name', current?.name)
-  if (!name) throw new EnvError('env/missing-field', '新建环境必须提供 name（环境名称）。')
-  const kindRaw = input.kind ?? current?.kind ?? 'web'
-  const kind = typeof kindRaw === 'string' ? kindRaw.trim().toLowerCase() : ''
-  if (!ENV_KINDS.includes(kind)) {
-    throw new EnvError('env/invalid-kind', `kind 只能是 web（应用/系统）或 server（单机服务器），收到：${JSON.stringify(kindRaw)}`)
+    const keepFields = existing && categoryOf(existing) === def.category
+    const base = existing ? (keepFields ? existing : { name: existing.name }) : {}
+    const c = { key, type, name: pickOptional(item.name, base.name) }
+    if (def.category === 'server') {
+      const hostRaw = item.host === undefined ? base.host : cleanOptional(item.host)
+      if (!hostRaw) throw new EnvError('env/missing-field', `环境内容 "${key}" 是服务器类型，必须填写主机地址（host），或把它的类型改为管理面 / 业务面。`)
+      const normalized = normalizeHost(hostRaw)
+      const consoleUrl = pickOptional(item.consoleUrl, base.consoleUrl)
+      if (consoleUrl && !isHttpUrl(consoleUrl)) throw new EnvError('env/invalid-url', `Web 控制台地址 "${consoleUrl}" 必须是 http(s) 地址。`)
+      const access = item.access === undefined ? (base.access ?? (consoleUrl ? 'web' : 'ssh')) : String(item.access ?? '').trim()
+      if (!SERVER_ACCESS_KEYS.includes(access)) throw new EnvError('env/invalid-access', `登录方式 "${access}" 无效，可选：${SERVER_ACCESS_KEYS.join(' / ')}。`)
+      c.host = normalized.host
+      c.port = parsePort(item.port, base.port ?? normalized.port)
+      c.access = access
+      c.consoleUrl = consoleUrl
+      c.service = pickOptional(item.service, base.service)
+      c.serverUsername = pickOptional(item.serverUsername, base.serverUsername)
+    } else {
+      const url = pickOptional(item.url, base.url)
+      if (url && !isHttpUrl(url)) throw new EnvError('env/invalid-url', `地址 "${url}" 必须是 http(s) 地址。`)
+      c.url = url
+      c.webUsername = pickOptional(item.webUsername, base.webUsername)
+      c.backendUsername = pickOptional(item.backendUsername, base.backendUsername)
+    }
+    components.push(componentSchema.parse(compact(c)))
   }
+  return { components, keyMap, inputKeys }
+}
 
-  const version = set('version', current?.version) ?? ''
-  const tags = input.tags === undefined ? (current?.tags ?? []) : (parseTags(input.tags) ?? [])
-
-  const history = [...(current?.history ?? [])]
-  if (current && version !== current.version) {
-    const entry = compact({ version: current.version, note: cleanOptional(input.changeNote) })
-    history.unshift({ ...entry, at: now })
-    if (history.length > MAX_HISTORY) history.length = MAX_HISTORY
+/** 旧版记录（v1 ~ v3：业务面 / 管理面 / 租户面字段，或 kind = server）迁移为组件列表 */
+export function migrateEnv(raw, types = BUILTIN_TYPES) {
+  if (!raw || typeof raw !== 'object') throw new EnvError('env/invalid-record', '环境记录损坏。')
+  const now = new Date().toISOString()
+  const base = { id: raw.id, name: raw.name, version: raw.version ?? '', note: raw.note, tags: Array.isArray(raw.tags) ? raw.tags : [], createdAt: raw.createdAt ?? now, updatedAt: raw.updatedAt ?? now, history: Array.isArray(raw.history) ? raw.history : [] }
+  let components
+  if (Array.isArray(raw.components)) {
+    components = raw.components.map((c) => componentSchema.parse(compact(c)))
+  } else if (raw.kind === 'server') {
+    const s = raw.server || {}
+    // v3 记录把 access / consoleUrl / service / serverUsername 直接存于环境上（server.* 仅为兼容视图形状）
+    components = [compact({ key: 'server', type: 'server', host: s.host ?? raw.host, port: s.port ?? raw.port, access: raw.access ?? s.access, consoleUrl: raw.consoleUrl ?? s.consoleUrl, service: raw.service ?? s.service, serverUsername: raw.serverUsername ?? s.serverUsername })]
+  } else {
+    const legacyUser = (plane, kind) => {
+      if (raw[`${plane}${kind}Username`] !== undefined) return raw[`${plane}${kind}Username`]
+      if (kind === 'Web') {
+        if (plane === 'admin') return raw.adminUsername
+        if (plane === 'business' || plane === 'tenant') return raw.loginUsername
+      }
+      return undefined
+    }
+    components = []
+    for (const plane of ['business', 'admin', 'tenant']) {
+      const url = raw[`${plane}Url`]
+      if (plane === 'tenant' && !url) continue
+      components.push(compact({ key: plane, type: plane, url, webUsername: legacyUser(plane, 'Web'), backendUsername: legacyUser(plane, 'Backend') }))
+    }
   }
+  return envSchema.parse(compact({ ...base, components: components.filter(Boolean) }))
+}
 
-  const common = {
-    id,
-    name,
-    kind,
-    version,
-    note: set('note', current?.note),
-    tags,
-    history,
+/** 计算保存后的环境记录；返回 { env, keyMap, inputKeys }（后两者用于密码迁移） */
+export function computeNextEnv(current, input, types = BUILTIN_TYPES, now = new Date().toISOString()) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new EnvError('env/invalid-input', '保存内容必须是对象。')
+  const id = current ? current.id : slugifyId(input.id)
+  const name = pickString(input.name, current?.name)
+  if (!name) throw new EnvError('env/missing-field', '环境必须提供名称（name）。')
+  const version = input.version === undefined ? (current?.version ?? '') : String(input.version ?? '').trim()
+  const changeNote = typeof input.changeNote === 'string' ? input.changeNote.trim() : ''
+  let history = current?.history ?? []
+  if (current && version !== (current.version ?? '')) history = [{ version: current.version ?? '', note: changeNote || undefined, at: now }, ...history].slice(0, MAX_HISTORY)
+  const kept = current?.components ?? []
+  const computed = input.components === undefined
+    ? { components: kept, keyMap: Object.fromEntries(kept.map((c) => [c.key, c.key])), inputKeys: [] }
+    : computeComponents(kept, input.components, types)
+  const env = envSchema.parse(compact({
+    id, name, version,
+    note: pickOptional(input.note, current?.note),
+    tags: input.tags === undefined ? (current?.tags ?? []) : parseTags(input.tags),
+    components: computed.components,
     createdAt: current?.createdAt ?? now,
     updatedAt: now,
-  }
-
-  if (kind === 'server') {
-    const hostRaw = set('host', current?.host)
-    if (!hostRaw) throw new EnvError('env/missing-field', '服务器类型的环境必须提供 host（主机地址：IP 或域名）。')
-    const normalized = normalizeHost(hostRaw)
-    let port = input.port === undefined ? normalized.port ?? current?.port : typeof input.port === 'number' ? input.port : cleanOptional(input.port)
-    if (port !== undefined) {
-      port = Number(String(port).trim())
-      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new EnvError('env/invalid-port', `端口 ${JSON.stringify(input.port)} 不在 1–65535 范围内。`)
-    }
-    const consoleUrl = set('consoleUrl', current?.consoleUrl)
-    if (consoleUrl !== undefined && !isHttpUrl(consoleUrl)) {
-      throw new EnvError('env/invalid-url', `consoleUrl 必须是 http(s) 地址，收到：${consoleUrl}`)
-    }
-    const accessRaw = set('access', current?.access) ?? (consoleUrl ? 'web' : 'ssh')
-    const access = typeof accessRaw === 'string' ? accessRaw.trim().toLowerCase() : ''
-    if (!SERVER_ACCESS_KEYS.includes(access)) {
-      throw new EnvError('env/invalid-access', `access 只能是 ${SERVER_ACCESS_KEYS.join(' / ')}，收到：${JSON.stringify(accessRaw)}`)
-    }
-    const env = compact({
-      ...common,
-      ...normalized,
-      port,
-      access,
-      consoleUrl,
-      service: set('service', current?.service),
-      serverUsername: set('serverUsername', current?.serverUsername) ?? undefined,
-    })
-    envSchema.parse(env) // 落盘前 fail loud
-    return env
-  }
-
-  const businessUrl = set('businessUrl', current?.businessUrl)
-  if (!businessUrl) throw new EnvError('env/missing-field', '应用/系统类型的环境必须提供 businessUrl（业务面地址）；没有业务面的单机服务器请用 kind=server。')
-  const adminUrl = set('adminUrl', current?.adminUrl)
-  if (!adminUrl) throw new EnvError('env/missing-field', '应用/系统类型的环境必须提供 adminUrl（管理面地址）。')
-  const tenantUrl = set('tenantUrl', current?.tenantUrl)
-  for (const [field, value] of [['businessUrl', businessUrl], ['adminUrl', adminUrl], ['tenantUrl', tenantUrl]]) {
-    if (value !== undefined && !isHttpUrl(value)) {
-      throw new EnvError('env/invalid-url', `${field} 必须是 http(s) 地址，收到：${value}`)
-    }
-  }
-
-  // 用户名：每面每类账号独立；旧字段（仅 Web）作为回退；租户面不存在时不保留其账号字段
-  const legacy = legacyUsernames(current)
-  const username = (plane, kindOfAccount) => {
-    const key = `${plane}${kindOfAccount}Username`
-    const fallback = current?.[key] ?? (kindOfAccount === 'Web' ? legacy[`${plane}Web`] : undefined)
-    return set(key, fallback) ?? undefined
-  }
-  const usernames = {}
-  for (const plane of PLANE_KEYS) {
-    if (plane === 'tenant' && !tenantUrl) continue
-    for (const kindOfAccount of ['Web', 'Backend']) usernames[`${plane}${kindOfAccount}Username`] = username(plane, kindOfAccount)
-  }
-
-  const env = compact({
-    ...common,
-    businessUrl,
-    adminUrl,
-    tenantUrl,
-    ...usernames,
-  })
-  envSchema.parse(env) // 落盘前 fail loud
-  return env
+    history,
+  }))
+  return { env, keyMap: computed.keyMap, inputKeys: computed.inputKeys }
 }
 
-/** 密码字段：每面每类账号一个键；服务器一个键；输入用 '' 表示清除，undefined 表示不动。 */
-export const PASSWORD_FIELDS = {
-  adminWebPassword: ['web', 'admin'],
-  businessWebPassword: ['web', 'business'],
-  tenantWebPassword: ['web', 'tenant'],
-  adminBackendPassword: ['backend', 'admin'],
-  businessBackendPassword: ['backend', 'business'],
-  tenantBackendPassword: ['backend', 'tenant'],
-  serverPassword: ['server', 'password'],
-}
-const WEB_SECRET_KEYS = ['web.admin', 'web.business', 'web.tenant', 'backend.admin', 'backend.business', 'backend.tenant']
-const SERVER_SECRET_KEY = 'server.password'
+// ---------------------------------------------------------------------------
+// 密码
+// ---------------------------------------------------------------------------
+const WEB_PASSWORD_FIELDS = ['webPassword', 'backendPassword']
+const SERVER_PASSWORD_FIELDS = ['serverPassword']
+const pickPassword = (value) => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
 
-/**
- * 校验密码输入并计算密码补丁。
- * 规则：应用/系统：管理面 Web 密码必填（新建必须提供；更新时不能清空）；其余密码可省略（继承）或清空（恢复默认）。
- *       租户面不存在时丢弃其密码补丁。服务器：密码可选。类型切换时清空不再适用的密码。
- * nextEnv 为 computeNextEnv 的结果。
- */
-export function computeSecretsPatch(current, input, nextEnv) {
-  const patch = {}
-  for (const [field, path] of Object.entries(PASSWORD_FIELDS)) {
-    const value = input[field]
-    if (value === undefined) continue
-    const text = typeof value === 'string' ? value : String(value)
-    patch[path.join('.')] = text // '' = 清除
-  }
-  const kind = envKind(nextEnv)
-  const previousKind = envKind(current)
-  if (kind === 'web') {
-    if (previousKind === 'server') delete patch[SERVER_SECRET_KEY]
-    if (!current && !patch['web.admin']) {
-      throw new EnvError('env/admin-password-required', '新建应用/系统类型的环境必须提供 adminWebPassword（管理面 Web 登录密码）。')
-    }
-    if (current && previousKind === 'server' && !patch['web.admin']) {
-      throw new EnvError('env/admin-password-required', '把服务器切换为应用/系统类型时必须提供 adminWebPassword（管理面 Web 登录密码）。')
-    }
-    if (patch['web.admin'] === '') {
-      throw new EnvError('env/admin-password-required', '管理面 Web 登录密码为必填项，不能清空。')
-    }
-    if (nextEnv && !nextEnv.tenantUrl) {
-      delete patch['web.tenant']
-      delete patch['backend.tenant']
-    }
-    if (previousKind === 'server') patch[SERVER_SECRET_KEY] = '' // 切换：丢弃服务器密码
-    return patch
-  }
-  // 服务器：没有各面账号，密码可选
-  for (const key of WEB_SECRET_KEYS) {
-    delete patch[key]
-    if (current && previousKind === 'web') patch[key] = '' // 切换：清空所有面的密码
-  }
-  return patch
-}
-
-/** 把 credentials 中的 payload 归一化为 v3 形状 `{ web:{...}, backend:{...}, server:{...} }`，兼容旧版 `{ loginPassword, adminPassword }`。 */
+/** 把任意版本的凭据 payload 整理为 { components: { [key]: { webPassword?, backendPassword?, serverPassword? } } } */
 export function normalizeSecrets(payload) {
-  const p = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {}
-  const web = p.web && typeof p.web === 'object' ? { ...p.web } : {}
-  const backend = p.backend && typeof p.backend === 'object' ? { ...p.backend } : {}
-  const server = p.server && typeof p.server === 'object' ? { ...p.server } : {}
-  if (typeof p.adminPassword === 'string' && p.adminPassword && !web.admin) web.admin = p.adminPassword
-  if (typeof p.loginPassword === 'string' && p.loginPassword && !web.business) web.business = p.loginPassword
-  const pick = (obj, keys) => {
-    const out = {}
-    for (const key of keys) {
-      const value = typeof obj[key] === 'string' ? obj[key].trim() : ''
-      if (value) out[key] = value
-    }
-    return out
+  const out = { components: {} }
+  if (!payload || typeof payload !== 'object') return out
+  const put = (key, fields) => {
+    const entry = out.components[key] || {}
+    for (const [field, value] of Object.entries(fields)) if (value) entry[field] = value
+    if (Object.keys(entry).length) out.components[key] = entry
   }
-  return { web: pick(web, PLANE_KEYS), backend: pick(backend, PLANE_KEYS), server: pick(server, ['password']) }
-}
-
-function makeAccount(username, usernameSource, password, passwordSource, reveal) {
-  const value = { username, usernameSource, hasPassword: Boolean(password), passwordSource }
-  if (reveal) value.password = password ?? null
-  return value
-}
-
-/**
- * 解析服务器的「生效账号」：用户名取自定义值或默认服务器账号；密码取自定义值 → 默认服务器密码（设置）。
- */
-export function resolveServerAccount(env, secrets, settings = DEFAULT_SETTINGS, defaults = {}, reveal = false) {
-  const sec = normalizeSecrets(secrets)
-  const serverDefault = settings?.serverUsername || DEFAULT_SETTINGS.serverUsername
-  const own = cleanOptional(env.serverUsername)
-  const password = sec.server.password
-  const defaultPassword = typeof defaults.serverPassword === 'string' && defaults.serverPassword ? defaults.serverPassword : undefined
-  return makeAccount(own || serverDefault, own ? 'custom' : 'default', password || defaultPassword, password ? 'custom' : defaultPassword ? 'config' : 'none', reveal)
-}
-
-/**
- * 解析每个面的「生效账号」：用户名取自定义值或默认值；Web 密码取自定义值，业务面 / 租户面回退到管理面；
- * 后端密码取自定义值 → 默认后端密码（设置）→ 管理面 Web 密码。
- */
-export function resolveAccounts(env, secrets, settings = DEFAULT_SETTINGS, defaults = {}, reveal = false) {
-  const sec = normalizeSecrets(secrets)
-  const webDefault = settings?.webUsername || DEFAULT_SETTINGS.webUsername
-  const backendDefault = settings?.backendUsername || DEFAULT_SETTINGS.backendUsername
-  const out = {}
-  const account = makeAccount
-  for (const plane of PLANE_KEYS) {
-    const url = env[`${plane}Url`]
-    if (!url) continue
-    // 旧版记录：loginUsername = 业务面 / 租户面 Web 账号，adminUsername = 管理面 Web 账号
-    const legacyWeb = cleanOptional(plane === 'admin' ? env.adminUsername : env.loginUsername)
-    const webOwn = cleanOptional(env[`${plane}WebUsername`]) || legacyWeb || undefined
-    const webPassword = sec.web[plane]
-    const webInherited = plane === 'admin' ? undefined : sec.web.admin
-    const backendOwn = cleanOptional(env[`${plane}BackendUsername`])
-    const backendPassword = sec.backend[plane]
-    const defaultBackendPassword = typeof defaults.backendPassword === 'string' && defaults.backendPassword ? defaults.backendPassword : undefined
-    const backendInherited = sec.web.admin
-    out[plane] = {
-      url,
-      label: PLANE_LABELS[plane],
-      web: account(webOwn || webDefault, webOwn ? 'custom' : 'default', webPassword || webInherited, webPassword ? 'custom' : webInherited ? 'admin' : 'none', reveal),
-      backend: account(
-        backendOwn || backendDefault,
-        backendOwn ? 'custom' : 'default',
-        backendPassword || defaultBackendPassword || backendInherited,
-        backendPassword ? 'custom' : defaultBackendPassword ? 'config' : backendInherited ? 'admin' : 'none',
-        reveal,
-      ),
+  // v1：{ loginPassword, adminPassword }
+  put('business', { webPassword: pickPassword(payload.loginPassword) })
+  put('tenant', { webPassword: pickPassword(payload.loginPassword) })
+  put('admin', { webPassword: pickPassword(payload.adminPassword) })
+  // v2 / v3：{ web: { plane }, backend: { plane }, server: { password } }
+  for (const plane of ['business', 'admin', 'tenant']) {
+    put(plane, { webPassword: pickPassword(payload.web && payload.web[plane]), backendPassword: pickPassword(payload.backend && payload.backend[plane]) })
+  }
+  put('server', { serverPassword: pickPassword(payload.server && payload.server.password) })
+  // v4
+  if (payload.components && typeof payload.components === 'object') {
+    for (const [key, entry] of Object.entries(payload.components)) {
+      if (!entry || typeof entry !== 'object') continue
+      put(key, { webPassword: pickPassword(entry.webPassword), backendPassword: pickPassword(entry.backendPassword), serverPassword: pickPassword(entry.serverPassword) })
     }
   }
   return out
 }
 
-/** 对外视图：合并环境元数据、默认设置与密码状态；reveal=true 时带明文（生效）密码。 */
-export function viewOf(env, secrets, settings = DEFAULT_SETTINGS, defaults = {}, reveal = false) {
-  const kind = envKind(env)
-  const base = {
+/** 保存后的密码 payload：被保留的组件带走自己的密码，输入中填写的密码写入（'' = 清除），被删除的组件密码随之删除 */
+export function computeNextSecrets(current, nextComponents, keyMap, inputKeys, inputComponents) {
+  const prev = (current && current.components) || {}
+  const next = {}
+  for (const c of nextComponents) {
+    const carried = keyMap[c.key] ? prev[keyMap[c.key]] : undefined
+    const entry = {}
+    if (carried) {
+      if (pickPassword(carried.webPassword)) entry.webPassword = carried.webPassword
+      if (pickPassword(carried.backendPassword)) entry.backendPassword = carried.backendPassword
+      if (pickPassword(carried.serverPassword)) entry.serverPassword = carried.serverPassword
+    }
+    next[c.key] = entry
+  }
+  const items = Array.isArray(inputComponents) ? inputComponents : []
+  items.forEach((item, index) => {
+    const key = inputKeys[index]
+    const entry = next[key]
+    if (!entry || !item || typeof item !== 'object') return
+    for (const field of [...WEB_PASSWORD_FIELDS, ...SERVER_PASSWORD_FIELDS]) {
+      if (item[field] === undefined) continue
+      const value = pickPassword(String(item[field]).trim())
+      if (value) entry[field] = value
+      else delete entry[field]
+    }
+  })
+  const components = {}
+  for (const [key, entry] of Object.entries(next)) if (Object.keys(entry).length) components[key] = entry
+  return { components }
+}
+
+// ---------------------------------------------------------------------------
+// 账号解析 / 视图
+// ---------------------------------------------------------------------------
+function makeAccount(username, usernameSource, password, passwordSource, reveal) {
+  return compact({
+    username,
+    usernameSource,
+    hasPassword: Boolean(password),
+    passwordSource,
+    password: reveal && password ? password : undefined,
+  })
+}
+
+/**
+ * 解析每个组件的生效账号。密码留空时的继承：Web 密码 → 第一个设置了密码的管理面；后端密码 → 默认后端密码 → 管理面 Web 密码；服务器密码 → 默认服务器密码。
+ * 返回 { [key]: { web, backend } | { server } }，账号字段：username / usernameSource / hasPassword / passwordSource / password?。
+ */
+export function resolveAccounts(env, secrets, settings = DEFAULT_SETTINGS, defaults = {}, reveal = false, types = BUILTIN_TYPES) {
+  const comps = (secrets && secrets.components) || {}
+  const known = new Map(types.map((t) => [t.key, t]))
+  const components = env.components || []
+  const own = (c, field) => pickPassword(comps[c.key] && comps[c.key][field])
+  const adminWithPassword = components.find((c) => c.type === 'admin' && own(c, 'webPassword'))
+  const result = {}
+  for (const c of components) {
+    const category = (known.get(c.type) || {}).category || guessCategory(c)
+    if (category === 'server') {
+      const ownPassword = own(c, 'serverPassword')
+      const username = cleanOptional(c.serverUsername)
+      const configPassword = pickPassword(defaults.serverPassword)
+      const password = ownPassword || configPassword
+      result[c.key] = {
+        server: makeAccount(username || settings.serverUsername, username ? 'custom' : 'default', password, ownPassword ? 'custom' : configPassword ? 'config' : 'none', reveal),
+      }
+      continue
+    }
+    const ownWeb = own(c, 'webPassword')
+    const adminPassword = adminWithPassword && adminWithPassword.key !== c.key ? own(adminWithPassword, 'webPassword') : undefined
+    const webPassword = ownWeb || adminPassword
+    const webUsername = cleanOptional(c.webUsername)
+    const backendUsername = cleanOptional(c.backendUsername)
+    const ownBackend = own(c, 'backendPassword')
+    const configBackend = pickPassword(defaults.backendPassword)
+    const backendPassword = ownBackend || configBackend || webPassword
+    result[c.key] = {
+      web: makeAccount(webUsername || settings.webUsername, webUsername ? 'custom' : 'default', webPassword, ownWeb ? 'custom' : adminPassword ? 'admin' : 'none', reveal),
+      backend: makeAccount(backendUsername || settings.backendUsername, backendUsername ? 'custom' : 'default', backendPassword, ownBackend ? 'custom' : configBackend ? 'config' : webPassword ? 'admin' : 'none', reveal),
+    }
+  }
+  return result
+}
+
+export function serverLoginCommand(component) {
+  const c = component || {}
+  if (!c.host) return ''
+  const host = String(c.host).replace(/^\[|\]$/g, '')
+  const port = c.port
+  if (c.access === 'rdp') return 'mstsc /v:' + host + (port && port !== 3389 ? ':' + port : '')
+  if (c.access === 'web') return c.consoleUrl || ''
+  if (c.access === 'other') return ''
+  const user = (c.account && c.account.username) || DEFAULT_SETTINGS.serverUsername
+  return 'ssh ' + user + '@' + host + (port && port !== 22 ? ' -p ' + port : '')
+}
+
+/** 对外视图：不含明文密码（reveal = true 时附带） */
+export function viewOf(env, secrets, settings = DEFAULT_SETTINGS, defaults = {}, reveal = false, types = BUILTIN_TYPES) {
+  const accounts = resolveAccounts(env, secrets, settings, defaults, reveal, types)
+  const known = new Map(types.map((t) => [t.key, t]))
+  return {
     id: env.id,
     name: env.name,
-    kind,
-    kindLabel: ENV_KIND_LABELS[kind],
     version: env.version,
     note: env.note,
-    tags: env.tags ?? [],
-    versionHistory: env.history ?? [],
+    tags: env.tags || [],
+    versionHistory: env.history || [],
     createdAt: env.createdAt,
     updatedAt: env.updatedAt,
+    components: (env.components || []).map((c) => {
+      const def = known.get(c.type)
+      const category = (def || {}).category || guessCategory(c)
+      const base = { key: c.key, type: c.type, typeLabel: (def || {}).label || c.type, category, name: c.name }
+      if (category === 'server') {
+        const account = accounts[c.key] ? accounts[c.key].server : {}
+        return compact({
+          ...base,
+          host: c.host,
+          port: c.port,
+          access: c.access,
+          accessLabel: c.access ? SERVER_ACCESS_LABELS[c.access] || c.access : undefined,
+          consoleUrl: c.consoleUrl,
+          service: c.service,
+          account,
+        })
+      }
+      return compact({ ...base, url: c.url, web: accounts[c.key] ? accounts[c.key].web : {}, backend: accounts[c.key] ? accounts[c.key].backend : {} })
+    }),
   }
-  if (kind === 'server') {
-    return compact({
-      ...base,
-      server: compact({
-        host: env.host,
-        port: env.port,
-        access: env.access,
-        accessLabel: SERVER_ACCESS_LABELS[env.access] ?? env.access,
-        consoleUrl: env.consoleUrl,
-        service: env.service,
-        account: resolveServerAccount(env, secrets, settings, defaults, reveal),
-      }),
-    })
-  }
-  const planes = resolveAccounts(env, secrets, settings, defaults, reveal)
-  const adminWeb = planes.admin?.web
-  return compact({ ...base, planes, missingAdminPassword: adminWeb ? !adminWeb.hasPassword : true })
 }
 
-/** 仅提取账号（供 /env --reveal 与 GET /secrets 使用）。 */
+/** 生效账号（含密码），形状与 /secrets 接口一致：{ [key]: { web, backend } | { server } } */
 export function accountsOf(view) {
-  if (view.kind === 'server') {
-    const { username, password, passwordSource } = view.server.account
-    return { server: { username, password: password ?? null, source: passwordSource } }
-  }
-  const out = { web: {}, backend: {} }
-  for (const [plane, info] of Object.entries(view.planes || {})) {
-    for (const kind of Object.keys(ACCOUNT_KINDS)) {
-      const account = info[kind]
-      out[kind][plane] = { username: account.username, password: account.password ?? null, source: account.passwordSource }
-    }
+  const out = {}
+  for (const c of (view && view.components) || []) {
+    out[c.key] = c.category === 'server' ? { server: c.account } : { web: c.web, backend: c.backend }
   }
   return out
 }
 
-/** 服务器的登录命令（供复制 / 提示）：SSH → `ssh user@host -p port`；远程桌面 → `mstsc /v:host`；Web 控制台 → 控制台地址。 */
-export function serverLoginCommand(view) {
-  const { host, port, access, account } = view.server
-  const bare = String(host).replace(/^\[|\]$/g, '') // IPv6 存储时带方括号，命令里去掉
-  if (access === 'rdp') return `mstsc /v:${bare}${port && port !== 3389 ? `:${port}` : ''}`
-  if (access === 'web') return view.server.consoleUrl || ''
-  if (access === 'other') return ''
-  return `ssh ${account.username}@${bare}${port && port !== 22 ? ` -p ${port}` : ''}`
-}
-
 // ---------------------------------------------------------------------------
-// Store：storageDomain（元数据 + 设置）+ credentials（密码）
+// 存储
 // ---------------------------------------------------------------------------
-
-export function createStore(ctx) {
+export function createStore(ctx, types = [...BUILTIN_TYPES]) {
   let domainPromise
   let disposed = false
   ctx.effect(() => () => { disposed = true }, 'env-manager: store')
@@ -560,24 +571,14 @@ export function createStore(ctx) {
     return normalizeSecrets(record && record.kind === 'grant' ? record.payload : undefined)
   }
 
-  /**
-   * patch 形如 `{ 'web.admin': 'x', 'backend.business': '' }`：'' = 删除该键，其余 = 写入。
-   * 写入时顺带把旧版 payload 迁移为 v2 形状。
-   */
-  async function writeSecrets(id, patch) {
-    const keys = Object.keys(patch)
-    if (keys.length === 0) return
-    await ctx.credentials.modifyRecord(secretsKey(id), async (current) => {
-      const hasValue = Object.values(patch).some(Boolean)
-      if (!current && !hasValue) return undefined // 只有删除、且记录不存在：无需创建
-      const next = normalizeSecrets(current && current.kind === 'grant' ? current.payload : undefined)
-      for (const [path, value] of Object.entries(patch)) {
-        const [kind, plane] = path.split('.')
-        if (value) next[kind][plane] = value
-        else delete next[kind][plane]
-      }
-      return { kind: 'grant', payload: next }
-    })
+  /** 整体写入密码 payload；没有任何密码时删除凭据记录 */
+  async function writeSecrets(id, payload) {
+    const hasValue = Object.values(payload.components || {}).some((entry) => entry && Object.keys(entry).length)
+    if (!hasValue) {
+      await ctx.credentials.deleteRecord(secretsKey(id))
+      return
+    }
+    await ctx.credentials.modifyRecord(secretsKey(id), async () => ({ kind: 'grant', payload }))
   }
 
   async function readDefaults() {
@@ -638,52 +639,96 @@ export function createStore(ctx) {
     return viewSettings()
   }
 
+  const loadEnv = (raw) => migrateEnv(raw, types)
+
   async function resolveId(raw) {
     const t = await table('envs')
     const key = String(raw ?? '').trim()
-    if (t.get(key) !== undefined) return key
+    if (key && t.get(key) !== undefined) return key
     let slug = key
     try { slug = slugifyId(key) } catch { /* keep raw */ }
     if (t.get(slug) !== undefined) return slug
     throw new EnvError('env/not-found', `未找到环境 ${JSON.stringify(raw)}。可先用 env_list 查看全部环境。`, 404)
   }
 
+  async function currentEnv(rawId) {
+    const t = await table('envs')
+    const id = await resolveId(rawId)
+    return loadEnv(t.get(id))
+  }
+
+  async function context() {
+    const [settings, defaults] = await Promise.all([getSettings(), readDefaults()])
+    return { settings, defaults, types }
+  }
+
   async function list({ reveal = false } = {}) {
-    const [t, settings, defaults] = await Promise.all([table('envs'), getSettings(), readDefaults()])
-    const envs = [...t.entries()].map(([, env]) => env)
-      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id))
+    const [t, ctxInfo] = await Promise.all([table('envs'), context()])
+    const envs = []
+    for (const [, raw] of t.entries()) {
+      let env
+      try { env = loadEnv(raw) } catch (error) { console.warn('[env-manager] 跳过无法解析的环境记录 %s: %s', raw && raw.id, error?.message || error); continue }
+      envs.push(env)
+    }
+    envs.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id))
     const result = []
-    for (const env of envs) result.push(viewOf(env, await readSecrets(env.id), settings, defaults, reveal))
+    for (const env of envs) result.push(viewOf(env, await readSecrets(env.id), ctxInfo.settings, ctxInfo.defaults, reveal, types))
     return result
   }
 
   async function get(rawId, { reveal = false } = {}) {
-    const t = await table('envs')
-    const id = await resolveId(rawId)
-    const env = t.get(id)
-    if (!env) throw new EnvError('env/not-found', `未找到环境 ${JSON.stringify(rawId)}。`, 404)
-    const [settings, defaults] = await Promise.all([getSettings(), readDefaults()])
-    return viewOf(env, await readSecrets(id), settings, defaults, reveal)
+    const [env, ctxInfo] = await Promise.all([currentEnv(rawId), context()])
+    return viewOf(env, await readSecrets(env.id), ctxInfo.settings, ctxInfo.defaults, reveal, types)
   }
 
   /** 生效账号（含明文密码与来源），供 --reveal / GET secrets。 */
   async function secrets(rawId) {
-    const view = await get(rawId, { reveal: true })
-    return accountsOf(view)
+    return accountsOf(await get(rawId, { reveal: true }))
   }
 
-  async function save(input) {
+  async function persist(current, input) {
     const t = await table('envs')
-    const id = slugifyId(input?.id)
-    const current = t.get(id)
-    const env = computeNextEnv(current, input)
-    if (env.id !== id) throw new EnvError('env/invalid-id', `不允许通过保存修改环境 ID（${id} → ${env.id}）。`)
-    const patch = computeSecretsPatch(current, input, env)
+    const { env, keyMap, inputKeys } = computeNextEnv(current, input, types)
+    const id = env.id
+    const prevSecrets = current ? await readSecrets(id) : { components: {} }
+    const nextSecrets = computeNextSecrets(prevSecrets, env.components, keyMap, inputKeys, input.components)
     // 先写密码再写记录：中断时最多留下一条无记录的凭据（无害），不会出现「记录存在但密码缺失」
-    await writeSecrets(id, patch)
+    await writeSecrets(id, nextSecrets)
     await t.put(id, env)
-    const [settings, defaults] = await Promise.all([getSettings(), readDefaults()])
-    return { env: viewOf(env, await readSecrets(id), settings, defaults, false), created: current === undefined }
+    const ctxInfo = await context()
+    return { env: viewOf(env, await readSecrets(id), ctxInfo.settings, ctxInfo.defaults, false, types), created: current === undefined, ...ctxInfo }
+  }
+
+  /** 新建或整体更新环境；input.id 与 current.id 必须一致 */
+  async function save(input) {
+    if (!input || typeof input !== 'object') throw new EnvError('env/invalid-input', '保存内容必须是对象。')
+    const t = await table('envs')
+    const id = slugifyId(input.id)
+    const current = t.get(id) === undefined ? undefined : loadEnv(t.get(id))
+    const result = await persist(current, { ...input, id })
+    if (result.env.id !== id) throw new EnvError('env/invalid-id', `不允许通过保存修改环境 ID。`)
+    return result
+  }
+
+  /** 新增（不带 key）或更新（带 key）一个环境内容 */
+  async function setComponent(rawId, input) {
+    if (!input || typeof input !== 'object') throw new EnvError('env/invalid-input', '环境内容必须是对象。')
+    const current = await currentEnv(rawId)
+    const key = input.key === undefined ? '' : String(input.key).trim()
+    const existing = key ? current.components.find((c) => c.key === key) : undefined
+    if (key && !existing) throw new EnvError('env/component-not-found', `环境 "${current.id}" 中没有标识为 "${key}" 的环境内容；新增内容请去掉 key 并提供 type。`, 404)
+    const items = existing
+      ? current.components.map((c) => (c.key === key ? { ...c, ...compactInput(input) } : c))
+      : [...current.components, compactInput(input)]
+    return persist(current, { components: items })
+  }
+
+  /** 删除一个环境内容（连同它的密码） */
+  async function removeComponent(rawId, key) {
+    const current = await currentEnv(rawId)
+    const target = String(key ?? '').trim()
+    if (!current.components.some((c) => c.key === target)) throw new EnvError('env/component-not-found', `环境 "${current.id}" 中没有标识为 "${target}" 的环境内容。`, 404)
+    return persist(current, { components: current.components.filter((c) => c.key !== target) })
   }
 
   async function remove(rawId) {
@@ -694,274 +739,274 @@ export function createStore(ctx) {
     return id
   }
 
-  return { ready: () => domain(), list, get, secrets, save, remove, getSettings, viewSettings, saveSettings }
+  return {
+    ready: () => domain(),
+    types: () => typesView(types),
+    list, get, secrets, save, setComponent, removeComponent, remove,
+    getSettings, viewSettings, saveSettings,
+  }
+}
+
+/** 只保留有意义的输入字段（去掉 undefined），避免覆盖组件的原值 */
+function compactInput(input) {
+  return Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined))
 }
 
 // ---------------------------------------------------------------------------
 // Agent 工具
 // ---------------------------------------------------------------------------
-
 const textOutput = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }
 const toJson = (value) => JSON.stringify(value, null, 2)
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra })
 const SECRET_KEYS = /password$/i
 const maskSecrets = (args) => Object.fromEntries(Object.entries(args ?? {}).map(([key, value]) => [key, SECRET_KEYS.test(key) && value ? '***' : value]))
 const accountSummary = (account) => `${account.username}${account.hasPassword ? '（密码已保存）' : '（未设密码）'}`
+const SOURCE_LABELS = { custom: '自定义', admin: '同管理面 Web 密码', config: '默认密码', none: '未设置' }
+
+const ID_PARAM = str('环境标识（小写字母、数字、连字符），可用 env_list 查看')
+const COMPONENT_PARAM = str('环境内容标识（组件 key），例如 admin / business / server；省略时按 type 匹配第一个')
+
+function findComponent(view, selector) {
+  const list = view.components || []
+  if (!selector) return list
+  const key = String(selector).trim()
+  const byKey = list.find((c) => c.key === key)
+  if (byKey) return [byKey]
+  const byType = list.filter((c) => c.type === key)
+  if (byType.length) return byType
+  throw new EnvError('env/component-not-found', `环境 "${view.id}" 中没有 "${key}" 对应的环境内容（可用：${list.map((c) => c.key + '（' + c.typeLabel + '）').join('、') || '无'}）。`, 404)
+}
+
+function componentLine(c) {
+  const label = c.typeLabel + (c.name ? `「${c.name}」` : '')
+  if (c.category === 'server') {
+    const host = c.host + (c.port ? ':' + c.port : '')
+    const parts = [`主机 ${host}`, c.accessLabel ? `登录方式 ${c.accessLabel}` : '', c.service ? `服务 ${c.service}` : '', `系统账号 ${accountSummary(c.account || {})}`]
+    return `${label}：${parts.filter(Boolean).join('  ')}`
+  }
+  return `${label}：${c.url || '未配置地址'}  Web ${accountSummary(c.web || {})}  后端 ${accountSummary(c.backend || {})}`
+}
+
+function formatOpen(view, components) {
+  const lines = [`环境 ${view.id}（${view.name}） 版本 ${view.version || '—'}`]
+  for (const c of components) {
+    if (c.category === 'server') {
+      const host = c.host + (c.port ? ':' + c.port : '')
+      const cmd = serverLoginCommand(c)
+      lines.push(`- ${c.typeLabel}${c.name ? `（${c.name}）` : ''}：主机 ${host}${c.service ? `（${c.service}）` : ''}  登录方式 ${c.accessLabel || '—'}  系统账号 ${accountSummary(c.account || {})}`)
+      if (c.consoleUrl) lines.push(`  Web 控制台：[${c.consoleUrl}](${c.consoleUrl})`)
+      if (cmd && cmd !== c.consoleUrl) lines.push(`  登录命令：\`${cmd}\``)
+      if (c.access === 'rdp') lines.push('  登录命令：在远程桌面客户端中打开 ' + c.host + (c.port && c.port !== 3389 ? ':' + c.port : ''))
+      continue
+    }
+    const url = c.url ? `[${c.url}](${c.url})` : '未配置地址'
+    lines.push(`- ${c.typeLabel}${c.name ? `（${c.name}）` : ''}：${url}  Web ${accountSummary(c.web || {})}｜后端 ${accountSummary(c.backend || {})}`)
+  }
+  lines.push('在「环境管理」面板中可一键打开地址、显示 / 复制密码（env_get revealSecrets=true 也可获取）。')
+  return lines.join('\n')
+}
 
 function registerTools(ctx, store) {
   const register = (tool) => ctx.effect(() => ctx.tools.register(defineTool(tool)), `env-manager: tool ${tool.name}`)
+  const withEnv = async (args, fn) => fn(await store.get(args.id))
 
   register({
     name: 'env_list',
-    description: '列出全部已登记的环境（不含密码）。kind=web 的环境（应用/系统）包含业务面 / 管理面 / 租户面地址，以及每个面的 Web 登录账号与后端账号；kind=server 的环境（单机服务器）包含主机地址、端口、登录方式、Web 控制台地址与系统账号。密码仅标记是否已配置（hasPassword）与来源（passwordSource）。需要明文密码时用 env_get 并设置 revealSecrets=true。',
+    description: '列出全部环境：基本信息，以及每个环境包含的内容（管理面 / 业务面 / 租户面 / 服务器等，含地址、主机、账号与是否有密码）。不返回明文密码。',
     parameters: {},
     output: textOutput,
-    async execute() {
-      return toJson({ envs: await store.list(), settings: await store.viewSettings() })
-    },
     isConcurrencySafe: () => true,
-    presentCall: () => ({ card: 'generic', title: 'env_list', kind: 'read' }),
+    presentCall: () => ({ card: 'generic', title: '查看环境列表', kind: 'read' }),
+    async execute() {
+      const [envs, settings] = await Promise.all([store.list(), store.viewSettings()])
+      return toJson({ envs, settings, types: store.types() })
+    },
   })
 
   register({
     name: 'env_get',
-    description: '查看一个环境的详情：应用/系统（kind=web）返回地址、每个面的 Web 登录账号与后端账号；服务器（kind=server）返回主机、端口、登录方式、Web 控制台地址与系统账号；以及版本历史、默认账号设置。默认隐藏密码；revealSecrets=true 时返回生效的明文密码（仅在用户明确需要时使用）。',
-    parameters: {
-      id: str('环境 ID（如 dev、test、prod）。', { required: true }),
-      revealSecrets: { type: 'boolean', description: '是否返回明文密码，默认 false。' },
-    },
+    description: '查看单个环境详情（含每个内容的生效账号与密码来源）。默认不返回明文密码；revealSecrets=true 时附带。',
+    parameters: { id: { ...ID_PARAM, required: true }, revealSecrets: { type: 'boolean', description: '是否返回明文密码（会进入对话记录，仅在用户明确需要时使用）' } },
     output: textOutput,
-    async execute(args) {
-      const [env, settings] = await Promise.all([store.get(args.id, { reveal: args.revealSecrets === true }), store.viewSettings()])
-      return toJson({ env, settings })
-    },
     isConcurrencySafe: () => true,
-    presentCall: (args) => ({ card: 'generic', title: `env_get ${args.id}`, kind: args.revealSecrets ? 'other' : 'read' }),
+    presentCall: (args) => ({ card: 'generic', title: `查看环境 ${args.id}`, kind: 'read' }),
+    async execute(args) {
+      const view = await store.get(args.id, { reveal: args.revealSecrets === true })
+      return toJson({ env: view, settings: await store.viewSettings(), types: store.types() })
+    },
   })
 
   register({
     name: 'env_save',
-    description: [
-      '新建或更新一个环境（按 id 判断：不存在则新建，存在则更新）。环境分两类：',
-      'kind=web（应用/系统，默认）：业务面与管理面地址必填，租户面可选；每个面都有 Web 登录账号与后端账号——Web 用户名默认 admin，后端用户名默认 sopuser（可用 env_settings 修改默认值）；管理面 Web 密码必填；业务面 / 租户面 Web 密码留空则与管理面一致；后端密码留空则取默认后端密码，再回退到管理面 Web 密码。',
-      'kind=server（单机服务器，如 DNS / 数据库 / 跳板机）：只需 host（IP 或域名，可写 host:port）；可选 port、access（ssh / rdp / web / other，默认 ssh，填了 consoleUrl 则默认 web）、consoleUrl（Web 控制台地址）、service（服务说明）；系统账号默认 root（可改），密码可选（留空 = 默认服务器密码）。',
-      '字段省略 = 保持不变，传空字符串 "" = 清除并恢复默认（必填项不能清除）。版本号变化时旧版本自动记入版本历史。',
-    ].join(''),
+    description: '新建或更新环境的基本信息（名称 / 版本 / 标签 / 备注）。省略的字段保持不变。新建环境时需提供 id 与 name；环境内容（管理面 / 业务面 / 服务器等）用 env_component_set 添加。',
     parameters: {
-      id: str('环境唯一 ID：小写字母开头，仅小写字母 / 数字 / 连字符（如 dev、test、uat、prod）。', { required: true }),
-      name: str('环境名称（新建必填，如「开发环境」）。'),
-      kind: str('环境类型：web（应用/系统，默认）或 server（单机服务器）。', { enum: ['web', 'server'] }),
-      version: str('版本号（如 v1.2.0、2024.06）。更新时若与当前版本不同，旧版本记入版本历史。'),
-      changeNote: str('版本变更说明，仅在版本号变化时记入历史。'),
-      host: str('[server] 主机地址：IP 或域名（如 192.168.1.53、dns.example.com、[::1]），可带端口 dns.example.com:22；不含协议和路径。'),
-      port: { type: 'integer', description: '[server] 端口（1–65535，可选；SSH 默认 22，远程桌面默认 3389）。' },
-      access: str('[server] 登录方式：ssh（默认）/ rdp（远程桌面）/ web（Web 控制台）/ other。', { enum: ['ssh', 'rdp', 'web', 'other'] }),
-      consoleUrl: str('[server] Web 控制台地址（http/https，可选）。'),
-      service: str('[server] 服务说明（如 DNS / DHCP、MySQL 主库）。'),
-      serverUsername: str('[server] 系统登录账号（可选，默认 root）。'),
-      serverPassword: str('[server] 系统账号密码（可选；留空 = 默认服务器密码，"" = 恢复默认）。'),
-      businessUrl: str('[web] 业务面地址（http/https，必填）。'),
-      adminUrl: str('[web] 管理面地址（http/https，必填）。'),
-      tenantUrl: str('[web] 租户面地址（可选，不填表示没有租户面）。'),
-      adminWebPassword: str('[web] 管理面 Web 登录密码（新建必填，之后不能清空）。'),
-      businessWebPassword: str('[web] 业务面 Web 密码（可选；留空 = 与管理面一致，"" = 恢复与管理面一致）。'),
-      tenantWebPassword: str('[web] 租户面 Web 密码（可选；留空 = 与管理面一致，"" = 恢复与管理面一致）。'),
-      adminWebUsername: str('[web] 管理面 Web 用户名（可选，默认 admin）。'),
-      businessWebUsername: str('[web] 业务面 Web 用户名（可选，默认 admin）。'),
-      tenantWebUsername: str('[web] 租户面 Web 用户名（可选，默认 admin）。'),
-      adminBackendPassword: str('[web] 管理面后端密码（可选；留空 = 默认后端密码 / 管理面 Web 密码）。'),
-      businessBackendPassword: str('[web] 业务面后端密码（可选；留空 = 默认后端密码 / 管理面 Web 密码）。'),
-      tenantBackendPassword: str('[web] 租户面后端密码（可选；留空 = 默认后端密码 / 管理面 Web 密码）。'),
-      adminBackendUsername: str('[web] 管理面后端用户名（可选，默认 sopuser）。'),
-      businessBackendUsername: str('[web] 业务面后端用户名（可选，默认 sopuser）。'),
-      tenantBackendUsername: str('[web] 租户面后端用户名（可选，默认 sopuser）。'),
-      note: str('备注。'),
-      tags: str('标签，逗号分隔（整体替换）。'),
+      id: { ...ID_PARAM, required: true },
+      name: str('环境名称，例如 开发环境'),
+      version: str('当前版本号，例如 v1.2.0；修改后旧版本自动记入版本历史'),
+      changeNote: str('版本变更说明（仅在版本号变化时记录）'),
+      tags: str('标签，逗号分隔，例如 生产, 华东'),
+      note: str('备注（空字符串 = 清除）'),
     },
     output: textOutput,
+    presentCall: (args) => ({ card: 'generic', title: `${args.name ? '保存' : '更新'}环境 ${args.id}`, kind: 'other' }),
     async execute(args) {
-      const { env, created } = await store.save(args)
-      return toJson({ created, saved: env })
+      const result = await store.save(args)
+      return toJson({ created: result.created, saved: result.env, types: store.types() })
     },
-    presentCall: (args) => ({ card: 'generic', title: `env_save ${args.id}`, kind: 'other', rawInput: maskSecrets(args) }),
+  })
+
+  register({
+    name: 'env_component_set',
+    description: '新增或更新环境中的一个内容。类型 type：admin 管理面 / business 业务面 / tenant 租户面（填 url、webUsername、webPassword、backendUsername、backendPassword），server 服务器（填 host、port、access=ssh|rdp|web|other、consoleUrl、service、serverUsername、serverPassword）。不带 key = 新增（自动编号）；带 key = 更新，省略字段保持不变，空字符串 = 清除。管理面 / 业务面没有必填项，只有填写的内容做格式校验；服务器必须填 host。改类型时跨类别会清空原字段，密码随之迁移。',
+    parameters: {
+      id: { ...ID_PARAM, required: true },
+      key: str('要更新的内容标识；新增时省略'),
+      type: str('内容类型', { enum: [...BUILTIN_TYPES.map((t) => t.key)] }),
+      name: str('内容别名（可选），例如 华东业务面'),
+      url: str('web 类：访问地址（http(s)）'),
+      webUsername: str('web 类：Web 登录账号（空 = 默认账号）'),
+      webPassword: str('web 类：Web 登录密码（空 = 清除自设密码，恢复继承管理面）'),
+      backendUsername: str('web 类：后端账号（空 = 默认账号）'),
+      backendPassword: str('web 类：后端密码（空 = 清除自设密码，恢复默认）'),
+      host: str('server 类：主机地址（IP / 域名，可带端口）'),
+      port: { type: 'integer', description: 'server 类：端口（1–65535；空 = 清除）' },
+      access: str('server 类：登录方式', { enum: [...SERVER_ACCESS_KEYS] }),
+      consoleUrl: str('server 类：Web 控制台地址（http(s)）'),
+      service: str('server 类：服务说明，例如 DNS / DHCP'),
+      serverUsername: str('server 类：系统账号（空 = 默认账号）'),
+      serverPassword: str('server 类：密码（空 = 清除自设密码，恢复默认）'),
+    },
+    output: textOutput,
+    presentCall: (args) => ({ card: 'generic', title: `${args.key ? '更新' : '新增'}环境内容 ${args.key || args.type || ''}`, kind: 'other', rawInput: maskSecrets(args) }),
+    async execute(args) {
+      const result = await store.setComponent(args.id, args)
+      return toJson({ env: result.env, types: store.types() })
+    },
+  })
+
+  register({
+    name: 'env_component_remove',
+    description: '删除环境中的一个内容（连同它的账号密码）。',
+    parameters: { id: { ...ID_PARAM, required: true }, key: { ...COMPONENT_PARAM, required: true } },
+    output: textOutput,
+    presentCall: (args) => ({ card: 'generic', title: `删除环境内容 ${args.id}/${args.key}`, kind: 'other' }),
+    async execute(args) {
+      const result = await store.removeComponent(args.id, args.key)
+      return toJson({ env: result.env })
+    },
   })
 
   register({
     name: 'env_settings',
-    description: '查看或修改环境管理的默认账号设置：默认 Web 用户名（初始 admin）、默认后端用户名（初始 sopuser）、默认服务器账号（初始 root）、默认后端密码与默认服务器密码（初始未设置：后端密码回退到管理面 Web 密码，服务器密码不继承）。不传任何参数 = 只查看；传空字符串 "" = 恢复内置默认值 / 清除默认密码。',
+    description: '查看或修改默认账号：Web 账号（初始 admin）、后端账号（初始 sopuser）、服务器系统账号（初始 root）、默认后端密码、默认服务器密码。不带参数 = 查看；账号传空字符串恢复内置默认；密码传空字符串 = 清除。',
     parameters: {
-      webUsername: str('新的默认 Web 用户名（"" = 恢复 admin）。'),
-      backendUsername: str('新的默认后端用户名（"" = 恢复 sopuser）。'),
-      serverUsername: str('新的默认服务器账号（"" = 恢复 root）。'),
-      backendPassword: str('新的默认后端密码（"" = 清除，回到与管理面 Web 密码一致）。'),
-      serverPassword: str('新的默认服务器密码（"" = 清除，服务器将没有密码）。'),
+      webUsername: str('默认 Web 登录账号'),
+      backendUsername: str('默认后端账号'),
+      serverUsername: str('默认服务器系统账号'),
+      backendPassword: str('默认后端密码（空字符串 = 清除，恢复为同管理面 Web 密码）'),
+      serverPassword: str('默认服务器密码（空字符串 = 清除）'),
     },
     output: textOutput,
+    isConcurrencySafe: () => true,
+    presentCall: (args) => ({ card: 'generic', title: '默认账号', kind: 'other', rawInput: maskSecrets(args) }),
     async execute(args) {
       const hasChange = ['webUsername', 'backendUsername', 'serverUsername', 'backendPassword', 'serverPassword'].some((key) => args[key] !== undefined)
-      return toJson({ settings: hasChange ? await store.saveSettings(args) : await store.viewSettings() })
+      const settings = hasChange ? await store.saveSettings(args) : await store.viewSettings()
+      return toJson({ settings })
     },
-    presentCall: (args) => ({ card: 'generic', title: 'env_settings', kind: args && Object.keys(args).length ? 'other' : 'read', rawInput: maskSecrets(args) }),
   })
 
   register({
     name: 'env_delete',
-    description: '删除一个环境及其保存的账号密码（不可恢复，执行前应确认）。可通过 env_save 重新创建。',
-    parameters: { id: str('环境 ID。', { required: true }) },
+    description: '删除环境及其全部账号密码（不可恢复）。',
+    parameters: { id: { ...ID_PARAM, required: true } },
     output: textOutput,
+    presentCall: (args) => ({ card: 'generic', title: `删除环境 ${args.id}`, kind: 'other' }),
     async execute(args) {
-      return toJson({ deleted: await store.remove(args.id) })
+      await store.remove(args.id)
+      return toJson({ deleted: args.id })
     },
-    presentCall: (args) => ({ card: 'generic', title: `env_delete ${args.id}`, kind: 'other' }),
   })
 
   register({
     name: 'env_open',
-    description: '获取环境的跳转地址、登录命令与账号。应用/系统（kind=web）：plane 可选 business（业务面）/ admin（管理面）/ tenant（租户面）/ all（默认，未配置的租户面不输出）。服务器（kind=server）：返回主机、登录方式、可复制的登录命令（ssh … / mstsc …）、Web 控制台地址与系统账号；不要传 plane。在 DSH 右侧栏「环境管理」面板中可一键打开；聊天中直接输出地址也可点击跳转。',
-    parameters: {
-      id: str('环境 ID。', { required: true }),
-      plane: str('[web] 要跳转的面；默认 all 返回全部已配置的面。服务器类型不要传。', { enum: ['business', 'admin', 'tenant', 'all'] }),
-    },
+    description: '返回环境（或其中某个内容）的地址 / 主机与账号摘要，用于跳转：web 类给出可点击链接，服务器给出登录命令（ssh / mstsc）与 Web 控制台。',
+    parameters: { id: { ...ID_PARAM, required: true }, component: COMPONENT_PARAM },
     output: textOutput,
-    async execute(args) {
-      const env = await store.get(args.id)
-      const plane = args.plane ?? 'all'
-      const head = `环境 ${env.id}（${env.name}）${env.version ? ` 版本 ${env.version}` : ''}`
-      if (env.kind === 'server') {
-        if (plane !== 'all') throw new EnvError('env/plane-missing', `环境 ${env.id}（${env.name}）是服务器类型，没有业务面 / 管理面；请去掉 plane 参数。`)
-        const { server } = env
-        const lines = [
-          `${head}  服务器`,
-          `- 主机：${server.host}${server.port ? `:${server.port}` : ''}${server.service ? `  （${server.service}）` : ''}`,
-          `- 登录方式：${server.accessLabel}`,
-          `- 系统账号：${accountSummary(server.account)}`,
-        ]
-        if (server.consoleUrl) lines.push(`- Web 控制台：[${server.consoleUrl}](${server.consoleUrl})`)
-        const command = serverLoginCommand(env)
-        lines.push(command ? `- 登录命令：\`${command}\`` : server.access === 'rdp' ? `- 登录命令：在远程桌面客户端中打开 ${server.host}${server.port && server.port !== 3389 ? `:${server.port}` : ''}` : '- 登录方式：其他（未提供登录命令）')
-        lines.push('', '提示：在 DSH「环境管理」面板中可一键打开 Web 控制台或复制登录命令；需要明文密码时用 env_get revealSecrets=true。')
-        return lines.join('\n')
-      }
-      const wanted = plane === 'all' ? ['business', 'admin', 'tenant'] : [plane]
-      if (plane !== 'all' && !env.planes[plane]) throw new EnvError('env/plane-missing', `环境 ${env.id}（${env.name}）未配置${PLANE_LABELS[plane]}地址。`)
-      const lines = [head]
-      for (const key of wanted) {
-        const target = env.planes[key]
-        // 租户面是可选项，未配置时不输出
-        if (!target) continue
-        lines.push(`- ${target.label}：[${target.url}](${target.url})  Web ${accountSummary(target.web)} ｜ 后端 ${accountSummary(target.backend)}`)
-      }
-      lines.push('', '提示：以上链接可直接点击跳转；在 DSH 右侧栏「环境管理」面板（会话标题栏「环境」按钮）中也可一键打开。需要明文密码时用 env_get revealSecrets=true。')
-      return lines.join('\n')
-    },
     isConcurrencySafe: () => true,
-    presentCall: (args) => ({ card: 'generic', title: `env_open ${args.id}${args.plane ? ` (${args.plane})` : ''}`, kind: 'read' }),
+    presentCall: (args) => ({ card: 'generic', title: `打开环境 ${args.id}`, kind: 'read' }),
+    async execute(args) {
+      return withEnv(args, async (view) => formatOpen(view, findComponent(view, args.component)))
+    },
   })
 }
 
 // ---------------------------------------------------------------------------
-// /env 斜杠命令
+// 斜杠命令 /env
 // ---------------------------------------------------------------------------
-
 function formatEnvLine(env) {
   const head = `- ${env.id}  ${env.name}${env.version ? `  [${env.version}]` : ''}`
-  if (env.kind === 'server') {
-    const { server } = env
-    const parts = [`服务器  ${server.host}${server.port ? `:${server.port}` : ''}`, server.accessLabel]
-    if (server.service) parts.push(server.service)
-    parts.push(`系统账号 ${accountSummary(server.account)}`)
-    if (server.consoleUrl) parts.push(server.consoleUrl)
-    return [head, `    ${parts.join('  ')}`].join('\n')
+  if (!env.components.length) return head + '\n    （尚无内容）'
+  return head + '\n    ' + env.components.map((c) => (c.category === 'server' ? `${c.typeLabel} ${c.host}${c.port ? ':' + c.port : ''}` : `${c.typeLabel} ${c.url || '未配置'}`)).join(' ｜ ')
+}
+
+function formatComponentDetail(c, accounts) {
+  const lines = [`  [${c.key}] ${c.typeLabel}${c.name ? `「${c.name}」` : ''}`]
+  if (c.category === 'server') {
+    const acc = accounts[c.key] ? accounts[c.key].server : {}
+    lines.push(`     主机：${c.host}${c.port ? ':' + c.port : ''}  登录方式：${c.accessLabel || '—'}${c.service ? `  服务：${c.service}` : ''}`)
+    if (c.consoleUrl) lines.push(`     Web 控制台：${c.consoleUrl}`)
+    lines.push(`     系统账号：${acc.username || '—'}${acc.usernameSource === 'default' ? '（默认）' : ''}  密码：${acc.hasPassword ? (acc.password || '••••••••') + `（${SOURCE_LABELS[acc.passwordSource] || acc.passwordSource}）` : '未设置'}`)
+    const cmd = serverLoginCommand(c)
+    if (cmd && cmd !== c.consoleUrl) lines.push(`     登录命令：${cmd}`)
+    if (c.access === 'rdp') lines.push('     登录命令：在远程桌面客户端中打开 ' + c.host + (c.port && c.port !== 3389 ? ':' + c.port : ''))
+    return lines.join('\n')
   }
-  const lines = [head]
-  for (const key of PLANE_KEYS) {
-    const plane = env.planes[key]
-    if (!plane) continue
-    lines.push(`    ${plane.label}：${plane.url}  Web ${accountSummary(plane.web)} ｜ 后端 ${accountSummary(plane.backend)}`)
+  lines.push(`     地址：${c.url || '未配置'}`)
+  for (const kind of ['web', 'backend']) {
+    const acc = accounts[c.key] ? accounts[c.key][kind] : {}
+    lines.push(`     ${kind === 'web' ? 'Web 账号' : '后端账号'}：${acc.username || '—'}${acc.usernameSource === 'default' ? '（默认）' : ''}  密码：${acc.hasPassword ? (acc.password || '••••••••') + `（${SOURCE_LABELS[acc.passwordSource] || acc.passwordSource}）` : '未设置'}`)
   }
-  if (env.missingAdminPassword) lines.push('    ⚠ 缺少管理面 Web 密码，请编辑补填')
   return lines.join('\n')
 }
 
 function formatEnvDetail(env, accounts) {
-  const lines = [`环境 ${env.id}：${env.name}${env.version ? `（版本 ${env.version}）` : ''}`]
-  if (env.kind === 'server') {
-    const { server } = env
-    const account = server.account
-    lines.push(
-      `主机：${server.host}${server.port ? `:${server.port}` : ''}`,
-      `登录方式：${server.accessLabel}`,
-      `服务：${server.service || '（未填写）'}`,
-    )
-    if (server.consoleUrl) lines.push(`Web 控制台：${server.consoleUrl}`)
-    const username = `${account.username}${account.usernameSource === 'default' ? '（默认）' : ''}`
-    const password = accounts
-      ? `${accounts.server.password ?? '（未设置）'}${account.passwordSource === 'custom' ? '' : `（${SOURCE_LABELS[account.passwordSource]}）`}`
-      : account.hasPassword ? `（已保存，${SOURCE_LABELS[account.passwordSource]}；用 /env ${env.id} --reveal 查看）` : '（未设置）'
-    lines.push(`系统账号：${username}`, `密码：${password}`)
-    const command = serverLoginCommand(env)
-    if (command) lines.push(`登录命令：${command}`)
-    return [...lines, ...formatEnvTail(env)].join('\n')
-  }
-  for (const key of PLANE_KEYS) {
-    const plane = env.planes[key]
-    if (!plane) continue
-    lines.push(`${plane.label}：${plane.url}`)
-    for (const kind of Object.keys(ACCOUNT_KINDS)) {
-      const account = plane[kind]
-      const username = `${account.username}${account.usernameSource === 'default' ? '（默认）' : ''}`
-      const password = accounts
-        ? `${accounts[kind][key].password ?? '（未设置）'}${account.passwordSource === 'custom' ? '' : `（${SOURCE_LABELS[account.passwordSource]}）`}`
-        : account.hasPassword ? `（已保存，${SOURCE_LABELS[account.passwordSource]}；用 /env ${env.id} --reveal 查看）` : '（未设置）'
-      lines.push(`    ${ACCOUNT_KINDS[kind]} 账号：${username}`, `    ${ACCOUNT_KINDS[kind]} 密码：${password}`)
-    }
-  }
-  return [...lines, ...formatEnvTail(env)].join('\n')
+  const lines = [`${env.id}  ${env.name}  版本 ${env.version || '—'}`, ...env.components.map((c) => formatComponentDetail(c, accounts))]
+  if (env.note) lines.push(`  备注：${env.note}`)
+  if (env.tags.length) lines.push(`  标签：${env.tags.join(', ')}`)
+  if (env.versionHistory.length) lines.push(`  版本历史：${env.versionHistory.map((h) => `${h.version}${h.note ? `（${h.note}）` : ''}`).join(' → ')}`)
+  lines.push('  更新时间：' + (env.updatedAt || '—'))
+  return lines.join('\n')
 }
-
-function formatEnvTail(env) {
-  const lines = []
-  if (env.note) lines.push(`备注：${env.note}`)
-  if (env.tags.length) lines.push(`标签：${env.tags.join(', ')}`)
-  if (env.versionHistory.length) {
-    lines.push(`版本历史：${env.versionHistory.map((entry) => `${entry.version}${entry.note ? `（${entry.note}）` : ''}`).join(' ← ')}`)
-  }
-  return lines
-}
-
-const SOURCE_LABELS = { custom: '自定义', admin: '同管理面 Web 密码', config: '默认密码', none: '未设置' }
 
 function registerCommand(ctx, store) {
   ctx.effect(() => ctx.commands.register({
     name: 'env',
-    description: '查看环境列表与详情：/env 列出全部环境；/env <id> 查看某个环境；/env <id> --reveal 显示生效的账号密码',
+    description: '查看环境：/env 列出全部；/env <id> 查看详情；/env <id> --reveal 显示明文密码',
     input: { hint: '[<id> [--reveal]]' },
-    async handler({ rawInput }) {
+    handler: async ({ rawInput }) => {
+      const text = String(rawInput ?? '').trim()
+      const reveal = /(^|\s)--reveal(\s|$)/.test(text)
+      const id = text.replace(/--reveal/g, '').trim()
       try {
-        const tokens = String(rawInput ?? '').trim().split(/\s+/).filter(Boolean)
-        const reveal = tokens.includes('--reveal')
-        const [id] = tokens.filter((token) => token !== '--reveal')
         if (!id) {
           const [envs, settings] = await Promise.all([store.list(), store.viewSettings()])
-          const head = `默认账号：Web ${settings.webUsername}，后端 ${settings.backendUsername}（密码${settings.hasDefaultBackendPassword ? '已单独设置' : '同管理面 Web 密码'}），服务器 ${settings.serverUsername}（密码${settings.hasDefaultServerPassword ? '已单独设置' : '各环境单独设置'}）`
-          const text = envs.length === 0
-            ? `${head}\n尚未登记任何环境。可用 env_save 新建，或打开「环境管理」面板添加。`
-            : `${head}\n共 ${envs.length} 个环境：\n${envs.map(formatEnvLine).join('\n')}`
-          return { kind: 'success', text }
+          if (!envs.length) return { kind: 'success', text: '还没有环境。可在「环境管理」面板新建，或告诉助手：新建一个开发环境。' }
+          const defaults = `默认账号：Web ${settings.webUsername}，后端 ${settings.backendUsername}，服务器 ${settings.serverUsername}（后端密码${settings.hasDefaultBackendPassword ? '已单独设置' : '同管理面 Web 密码'}；服务器密码${settings.hasDefaultServerPassword ? '已单独设置' : '各环境单独设置'}）`
+          return { kind: 'success', text: `环境列表（${envs.length}）\n${defaults}\n${envs.map(formatEnvLine).join('\n')}` }
         }
-        const env = await store.get(id, { reveal })
-        return { kind: 'success', text: formatEnvDetail(env, reveal ? accountsOf(env) : null) }
+        const view = await store.get(id, { reveal })
+        return { kind: 'success', text: formatEnvDetail(view, accountsOf(view)) }
       } catch (error) {
         return { kind: 'error', text: error instanceof Error ? error.message : String(error) }
       }
     },
-  }), 'env-manager: command /env')
+  }), 'env-manager: command')
 }
 
 // ---------------------------------------------------------------------------
-// HTTP 路由（GUI 面板）
+// HTTP 接口（面板使用）
 // ---------------------------------------------------------------------------
-
 async function readJsonBody(request) {
   const chunks = []
   let size = 0
@@ -1075,35 +1120,33 @@ function registerRoutes(ctx, store) {
       if (pathname.startsWith(API_PREFIX)) pathname = pathname.slice(API_PREFIX.length)
       const segments = pathname.split('/').filter(Boolean).map((segment) => decodeURIComponent(segment))
       const method = (request.method ?? 'GET').toUpperCase()
+      const types = store.types()
+      const ok = (result) => json(200, { ok: true, result })
 
-      if (segments[0] === 'settings' && segments.length === 1 && method === 'GET') {
-        return json(200, { ok: true, result: { settings: await store.viewSettings() } })
-      }
-      if (segments[0] === 'settings' && segments.length === 1 && method === 'POST') {
-        return json(200, { ok: true, result: { settings: await store.saveSettings(await readJsonBody(request)) } })
-      }
+      if (segments[0] === 'types' && segments.length === 1 && method === 'GET') return ok({ types })
+      if (segments[0] === 'settings' && segments.length === 1 && method === 'GET') return ok({ settings: await store.viewSettings() })
+      if (segments[0] === 'settings' && segments.length === 1 && method === 'POST') return ok({ settings: await store.saveSettings(await readJsonBody(request)) })
       if (segments[0] !== 'envs') throw new EnvError('env/not-found', `未知接口：${method} ${url.pathname}`, 404)
       if (segments.length === 1 && method === 'GET') {
-        return json(200, { ok: true, result: { envs: await store.list(), settings: await store.viewSettings() } })
+        const [envs, settings] = await Promise.all([store.list(), store.viewSettings()])
+        return ok({ envs, settings, types })
       }
       if (segments.length === 1 && method === 'POST') {
-        const { env, created } = await store.save(await readJsonBody(request))
-        return json(200, { ok: true, result: { env, created } })
+        const body = await readJsonBody(request)
+        const { env, created, settings } = await store.save(body)
+        return ok({ env, created, settings, types })
       }
-      if (segments.length === 3 && segments[2] === 'secrets' && method === 'GET') {
-        return json(200, { ok: true, result: { accounts: await store.secrets(segments[1]) } })
-      }
+      if (segments.length === 3 && segments[2] === 'secrets' && method === 'GET') return ok({ accounts: await store.secrets(segments[1]) })
       if (segments.length === 2 && method === 'GET') {
-        return json(200, { ok: true, result: { env: await store.get(segments[1]) } })
+        const [env, settings] = await Promise.all([store.get(segments[1]), store.viewSettings()])
+        return ok({ env, settings, types })
       }
       if (segments.length === 2 && method === 'POST') {
         const body = await readJsonBody(request)
-        const { env, created } = await store.save({ ...body, id: segments[1] })
-        return json(200, { ok: true, result: { env, created } })
+        const { env, created, settings } = await store.save({ ...body, id: segments[1] })
+        return ok({ env, created, settings, types })
       }
-      if (segments.length === 2 && method === 'DELETE') {
-        return json(200, { ok: true, result: { id: await store.remove(segments[1]) } })
-      }
+      if (segments.length === 2 && method === 'DELETE') return ok({ id: await store.remove(segments[1]) })
       throw new EnvError('env/not-found', `未知接口：${method} ${url.pathname}`, 404)
     } catch (error) {
       const status = error instanceof EnvError ? error.status : 400
@@ -1115,8 +1158,15 @@ function registerRoutes(ctx, store) {
 
 // ---------------------------------------------------------------------------
 
-export function apply(ctx) {
-  const store = createStore(ctx)
+export function apply(ctx, config) {
+  let types
+  try {
+    types = resolveTypes(config?.extraTypes)
+  } catch (error) {
+    console.error('[env-manager] 插件配置 extraTypes 无效：%s', error?.message || error)
+    types = resolveTypes([])
+  }
+  const store = createStore(ctx, types)
   registerTools(ctx, store)
   ctx.inject(['webServer'], (scoped) => registerRoutes(scoped, store))
   ctx.inject(['commands'], (scoped) => registerCommand(scoped, store))

@@ -41,143 +41,143 @@
     },
   };
 
-  // ---- 与 Host (index.js) 相同语义的迷你实现：默认账号 + 继承规则 ----
+  // ---- 与 Host (index.js) 相同语义的迷你实现：环境 = 环境级字段 + 环境内容列表 ----
   const at = '2026-11-28T09:12:00.000Z';
-  const LABEL = { business: '业务面', admin: '管理面', tenant: '租户面' };
+  const TYPES = [
+    { key: 'admin', label: '管理面', category: 'web', builtin: true },
+    { key: 'business', label: '业务面', category: 'web', builtin: true },
+    { key: 'tenant', label: '租户面', category: 'web', builtin: true },
+    { key: 'server', label: '服务器', category: 'server', builtin: true },
+  ];
+  const typeOf = (key) => TYPES.find((t) => t.key === key) || { key, label: key, category: 'web', builtin: false };
   const BUILTIN = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' };
   const SETTINGS = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' };
   const DEFAULTS = { backendPassword: 'Sop-db!2026' };
   const ACCESS_LABEL = { ssh: 'SSH', rdp: '远程桌面', web: 'Web 控制台', other: '其他' };
+  // 原始记录（未解析默认值）；密码单独存放在 SECRETS（相当于 credentials）
   const META = [
-    { id: 'dns', name: 'DNS 服务器（机房 A）', kind: 'server', version: 'v9.18', tags: ['基础设施', '机房A'], note: '主备两台，备机 192.168.1.54；变更需同步网络组。', versionHistory: [{ version: 'v9.16', note: '安全补丁', at }], createdAt: at, updatedAt: at },
-    { id: 'jump', name: '跳板机', kind: 'server', version: '', tags: [], note: '', versionHistory: [], createdAt: at, updatedAt: at },
+    { id: 'dns', name: 'DNS 服务器（机房 A）', version: 'v9.18', tags: ['基础设施', '机房A'], note: '主备两台，备机 192.168.1.54；变更需同步网络组。', versionHistory: [{ version: 'v9.16', note: '安全补丁', at }], createdAt: at, updatedAt: at,
+      components: [{ key: 'server', type: 'server', host: '192.168.1.53', access: 'ssh', service: 'DNS / DHCP' }] },
+    { id: 'jump', name: '跳板机', version: '', tags: [], note: '', versionHistory: [], createdAt: at, updatedAt: at,
+      components: [{ key: 'server', type: 'server', host: '10.0.0.1', port: 3390, access: 'rdp', service: '跳板机', consoleUrl: 'https://jump.example.com/', serverUsername: 'administrator' }] },
     { id: 'dev', name: '开发环境', version: 'v1.1.0', tags: ['dev', '内部'], note: '每周三晚自动重建数据库，重建期间不可用。',
-      versionHistory: [{ version: 'v1.0.2', note: '升级到 1.1 分支', at }, { version: 'v1.0.0', note: '', at }], createdAt: at, updatedAt: at },
-    { id: 'test', name: '测试环境', version: 'v1.0.3', tags: ['test'], note: '', versionHistory: [], createdAt: at, updatedAt: at },
+      versionHistory: [{ version: 'v1.0.2', note: '升级到 1.1 分支', at }, { version: 'v1.0.0', note: '', at }], createdAt: at, updatedAt: at,
+      components: [{ key: 'business', type: 'business', url: 'https://dev.example.com/', webUsername: 'devops' }, { key: 'admin', type: 'admin', url: 'https://admin-dev.example.com/' }] },
+    { id: 'test', name: '测试环境', version: 'v1.0.3', tags: ['test'], note: '', versionHistory: [], createdAt: at, updatedAt: at,
+      components: [{ key: 'business', type: 'business', url: 'https://test.example.com/app/' }, { key: 'admin', type: 'admin', url: 'https://admin-test.example.com/' }, { key: 'tenant', type: 'tenant', name: '华东租户', url: 'https://tenant-test.example.com/' }] },
     { id: 'uat', name: 'UAT 验收环境（华东区财务共享中心专用）', version: 'v2.0.0-rc.1', tags: ['uat', '验收', '华东'], note: '',
-      versionHistory: [{ version: 'v1.9.0', note: ' RC 发布', at }], createdAt: at, updatedAt: at },
+      versionHistory: [{ version: 'v1.9.0', note: ' RC 发布', at }], createdAt: at, updatedAt: at,
+      components: [{ key: 'admin', type: 'admin', url: 'https://admin.uat.example.com/', webUsername: 'administrator' }, { key: 'business', type: 'business', url: 'https://uat.example.com/', backendUsername: 'svc_uat' }, { key: 'tenant', type: 'tenant', url: 'https://tenant.uat.example.com/' }] },
     { id: 'prod', name: '生产环境', version: 'v3.4.1', tags: ['prod', '华东', '金融', '核心系统'],
       note: '变更需走审批流程；发布窗口每周二、四 22:00–24:00。联系人：运维值班群。',
       versionHistory: [{ version: 'v3.4.0', note: '热修复', at }, { version: 'v3.3.2', note: '新增导出', at }, { version: 'v3.3.0', note: '', at }, { version: 'v3.2.0', note: '网关升级', at }, { version: 'v3.1.0', note: '初始化记录', at }],
-      createdAt: at, updatedAt: at },
-    { id: 'demo', name: '演示环境（旧数据）', version: 'v0.9.0', tags: [], note: '旧版本插件创建的环境：没有管理面，也缺少管理面 Web 密码。', versionHistory: [], createdAt: at, updatedAt: at },
+      createdAt: at, updatedAt: at,
+      components: [
+        { key: 'admin', type: 'admin', url: 'https://admin.example-corporation.internal/' },
+        { key: 'business', type: 'business', url: 'https://app.example-corporation.internal/portal/' },
+        { key: 'business-2', type: 'business', name: '报表服务', url: 'https://report.example-corporation.internal/' },
+        { key: 'tenant', type: 'tenant', url: 'https://tenant.example-corporation.internal/' },
+        { key: 'server', type: 'server', host: 'db-prod-01.internal', port: 22, access: 'ssh', service: '主数据库' },
+      ] },
+    { id: 'demo', name: '演示环境（旧数据）', version: 'v0.9.0', tags: [], note: '只有业务面、没有管理面：管理面 / 业务面都不做特殊校验。', versionHistory: [], createdAt: at, updatedAt: at,
+      components: [{ key: 'business', type: 'business', url: 'https://demo.some-really-long-domain-name-for-overflow-testing.example-corporation.internal/portal/entry?from=env-manager' }] },
   ];
-  const URLS = {
-    dev: { business: 'https://dev.example.com/', admin: 'https://admin-dev.example.com/' },
-    test: { business: 'https://test.example.com/app/', admin: 'https://admin-test.example.com/', tenant: 'https://tenant-test.example.com/' },
-    uat: { business: 'https://uat.example.com/', admin: 'https://admin.uat.example.com/', tenant: 'https://tenant.uat.example.com/' },
-    prod: { business: 'https://app.example-corporation.internal/portal/', admin: 'https://admin.example-corporation.internal/', tenant: 'https://tenant.example-corporation.internal/' },
-    demo: { business: 'https://demo.some-really-long-domain-name-for-overflow-testing.example-corporation.internal/portal/entry?from=env-manager' },
+  const SECRETS = {
+    dns: { server: { serverPassword: 'R00t-dns' } },
+    dev: { admin: { webPassword: 'Adm!n-dev', backendPassword: 'Db-dev#1' } },
+    test: { admin: { webPassword: 'Adm!n-test' } },
+    uat: { admin: { webPassword: 'Adm!n-uat' }, tenant: { webPassword: 'T-uat-2026' } },
+    prod: { admin: { webPassword: 'prod-Adm!n-x', backendPassword: 'P-db-admin' }, business: { webPassword: 'P-biz' }, 'business-2': { webPassword: 'R-biz' }, tenant: { webPassword: 'P-tenant' } },
   };
-  // 服务器类型：只需主机地址；access 决定「登录命令」格式
-  const SERVERS = {
-    dns: { host: '192.168.1.53', access: 'ssh', service: 'DNS / DHCP' },
-    jump: { host: '10.0.0.1', port: 3390, access: 'rdp', service: '跳板机', consoleUrl: 'https://jump.example.com/' },
-  };
-  // 自定义值（相当于 credentials + 记录里的自定义用户名）；缺省即走默认 / 继承
-  const RAW = {
-    dns: { server: { password: 'R00t-dns' } },
-    jump: { server: { username: 'administrator' } },
-    dev: { web: { admin: { password: 'Adm!n-dev' }, business: { username: 'devops' } }, backend: { admin: { password: 'Db-dev#1' } } },
-    test: { web: { admin: { password: 'Adm!n-test' } } },
-    uat: { web: { admin: { password: 'Adm!n-uat', username: 'administrator' }, tenant: { password: 'T-uat-2026' } }, backend: { business: { username: 'svc_uat' } } },
-    prod: { web: { admin: { password: 'prod-Adm!n-x' }, business: { password: 'P-biz' }, tenant: { password: 'P-tenant' } }, backend: { admin: { password: 'P-db-admin' }, tenant: { password: '' } } },
-    demo: { web: {}, backend: {} },
-  };
-  const rawOf = (id, kind, plane) => (RAW[id] && RAW[id][kind] && RAW[id][kind][plane]) || {};
+  const secretsOf = (id, key) => (SECRETS[id] && SECRETS[id][key]) || {};
   function resolve(id) {
-    if (SERVERS[id]) {
-      const s = SERVERS[id]; const own = (RAW[id] && RAW[id].server) || {};
-      const username = own.username || SETTINGS.serverUsername || BUILTIN.serverUsername;
-      const password = own.password || DEFAULTS.serverPassword || '';
-      const source = own.password ? 'custom' : (DEFAULTS.serverPassword ? 'config' : 'none');
-      return {
-        server: { host: s.host, port: s.port, access: s.access, accessLabel: ACCESS_LABEL[s.access], consoleUrl: s.consoleUrl, service: s.service,
-          account: { username, usernameSource: own.username ? 'custom' : 'default', hasPassword: !!password, passwordSource: source } },
-        accounts: { server: { username, password, source } },
-      };
+    const meta = META.find((e) => e.id === id);
+    const components = []; const accounts = {};
+    const adminWebPw = (meta.components.find((c) => c.type === 'admin' && secretsOf(id, c.key).webPassword) || {}) && (() => { const c = meta.components.find((c) => c.type === 'admin' && secretsOf(id, c.key).webPassword); return c ? secretsOf(id, c.key).webPassword : ''; })();
+    for (const c of meta.components) {
+      const t = typeOf(c.type); const s = secretsOf(id, c.key);
+      if (t.category === 'server') {
+        const username = c.serverUsername || SETTINGS.serverUsername || BUILTIN.serverUsername;
+        const password = s.serverPassword || DEFAULTS.serverPassword || '';
+        const source = s.serverPassword ? 'custom' : (DEFAULTS.serverPassword ? 'config' : 'none');
+        const account = { username, usernameSource: c.serverUsername ? 'custom' : 'default', hasPassword: !!password, passwordSource: source };
+        components.push({ key: c.key, type: t.key, typeLabel: t.label, category: 'server', name: c.name, host: c.host, port: c.port, access: c.access || (c.consoleUrl ? 'web' : 'ssh'), accessLabel: ACCESS_LABEL[c.access || (c.consoleUrl ? 'web' : 'ssh')], consoleUrl: c.consoleUrl, service: c.service, account });
+        accounts[c.key] = { server: { username, password, source } };
+      } else {
+        const webPassword = s.webPassword || (t.key === 'admin' ? '' : adminWebPw);
+        const webSource = s.webPassword ? 'custom' : (t.key !== 'admin' && adminWebPw ? 'admin' : 'none');
+        const backendPassword = s.backendPassword || DEFAULTS.backendPassword || webPassword;
+        const backendSource = s.backendPassword ? 'custom' : (DEFAULTS.backendPassword ? 'config' : (webPassword ? 'admin' : 'none'));
+        const web = { username: c.webUsername || SETTINGS.webUsername, usernameSource: c.webUsername ? 'custom' : 'default', hasPassword: !!webPassword, passwordSource: webSource };
+        const backend = { username: c.backendUsername || SETTINGS.backendUsername, usernameSource: c.backendUsername ? 'custom' : 'default', hasPassword: !!backendPassword, passwordSource: backendSource };
+        components.push({ key: c.key, type: t.key, typeLabel: t.label, category: t.category, name: c.name, url: c.url, web, backend });
+        accounts[c.key] = { web: { username: web.username, password: webPassword, source: webSource }, backend: { username: backend.username, password: backendPassword, source: backendSource } };
+      }
     }
-    const urls = URLS[id] || {};
-    const adminWebPw = rawOf(id, 'web', 'admin').password || '';
-    const planes = {}; const accounts = { web: {}, backend: {} };
-    for (const kind of ['business', 'admin', 'tenant']) {
-      const url = urls[kind];
-      if (!url) continue;
-      const w = rawOf(id, 'web', kind); const b = rawOf(id, 'backend', kind);
-      const webUsername = w.username || SETTINGS.webUsername;
-      const webPassword = w.password || (kind !== 'admin' ? adminWebPw : '');
-      const webSource = w.password ? 'custom' : (kind !== 'admin' && adminWebPw ? 'admin' : 'none');
-      const backendUsername = b.username || SETTINGS.backendUsername;
-      const backendPassword = b.password || DEFAULTS.backendPassword || adminWebPw;
-      const backendSource = b.password ? 'custom' : (DEFAULTS.backendPassword ? 'config' : (adminWebPw ? 'admin' : 'none'));
-      planes[kind] = { url, label: LABEL[kind],
-        web: { username: webUsername, usernameSource: w.username ? 'custom' : 'default', hasPassword: !!webPassword, passwordSource: webSource },
-        backend: { username: backendUsername, usernameSource: b.username ? 'custom' : 'default', hasPassword: !!backendPassword, passwordSource: backendSource } };
-      accounts.web[kind] = { username: webUsername, password: webPassword, source: webSource };
-      accounts.backend[kind] = { username: backendUsername, password: backendPassword, source: backendSource };
-    }
-    return { planes, accounts, missingAdminPassword: !adminWebPw };
+    return { components, accounts };
   }
-  const envView = (meta) => {
-    const r = resolve(meta.id);
-    return r.server ? Object.assign({}, meta, { kind: 'server', kindLabel: '服务器', server: r.server }) : Object.assign({}, meta, { kind: 'web', kindLabel: '应用/系统', planes: r.planes, missingAdminPassword: r.missingAdminPassword });
-  };
+  const envView = (meta) => Object.assign({}, meta, { components: resolve(meta.id).components });
   const viewSettings = () => ({ webUsername: SETTINGS.webUsername, backendUsername: SETTINGS.backendUsername, serverUsername: SETTINGS.serverUsername, hasDefaultBackendPassword: !!DEFAULTS.backendPassword, hasDefaultServerPassword: !!DEFAULTS.serverPassword });
   const ENVS = () => META.map(envView);
   const findMeta = (id) => META.find((e) => e.id === id);
+  const compact = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 
   function applyInput(existing, input) {
     const id = input.id;
-    const isNew = !existing;
-    const kind = input.kind || (existing && existing.kind) || 'web';
-    const wasServer = !!(existing && existing.kind === 'server');
-    if (kind === 'server') {
-      if (!input.host) return { error: [400, { ok: false, code: 'env/missing-field', error: '服务器类型的环境必须提供 host（主机地址）' }] };
-      const s = SERVERS[id] || { host: input.host };
-      const inline = /^([^:]+):(\d+)$/.exec(String(input.host || '').trim());
-      s.host = inline ? inline[1] : input.host;
-      if (input.port !== undefined) { if (input.port) s.port = input.port; else delete s.port; }
-      else if (inline) s.port = Number(inline[2]);
-      if (input.access !== undefined && input.access) s.access = input.access;
-      if (input.consoleUrl !== undefined) { if (input.consoleUrl) s.consoleUrl = input.consoleUrl; else delete s.consoleUrl; }
-      if (input.service !== undefined) { if (input.service) s.service = input.service; else delete s.service; }
-      SERVERS[id] = s;
-      RAW[id] = { server: RAW[id] && RAW[id].server ? RAW[id].server : {} };
-      if (input.serverUsername !== undefined) { if (input.serverUsername) RAW[id].server.username = input.serverUsername; else delete RAW[id].server.username; }
-      if (input.serverPassword) RAW[id].server.password = input.serverPassword;
-      else if (input.serverPassword === '' && !isNew) delete RAW[id].server.password;
-      delete URLS[id];
-    } else {
-      if (isNew && !input.adminWebPassword) return { error: [400, { ok: false, code: 'env/admin-password-required', error: '管理面 Web 密码必填' }] };
-      if (wasServer && !input.adminWebPassword) return { error: [400, { ok: false, code: 'env/admin-password-required', error: '切换为应用/系统类型时必须提供 adminWebPassword' }] };
-      if (isNew) RAW[id] = { web: {}, backend: {} };
-      URLS[id] = URLS[id] || {};
-      delete SERVERS[id];
-      RAW[id] = { web: RAW[id].web || {}, backend: RAW[id].backend || {} };
-      if (wasServer) RAW[id] = { web: { admin: { password: input.adminWebPassword } }, backend: {} };
-    }
-    const urls = URLS[id] || {};
-    for (const p of ['business', 'admin', 'tenant']) { const key = p + 'Url'; if (kind === 'web' && input[key] !== undefined) { if (input[key]) urls[p] = input[key]; else delete urls[p]; } }
-    if (kind === 'web' && (!urls.business || !urls.admin)) return { error: [400, { ok: false, code: 'env/missing-field', error: '环境必须同时提供业务面与管理面地址' }] };
-    if (kind === 'web') for (const k of ['Web', 'Backend']) {
-      const bucket = k.toLowerCase();
-      for (const p of ['business', 'admin', 'tenant']) {
-        const u = input[p + k + 'Username']; const pw = input[p + k + 'Password'];
-        if ((u === undefined && pw === undefined) || !urls[p]) continue;
-        RAW[id][bucket][p] = RAW[id][bucket][p] || {};
-        if (u !== undefined) { if (u) RAW[id][bucket][p].username = u; else delete RAW[id][bucket][p].username; }
-        if (pw) RAW[id][bucket][p].password = pw;
-        else if (pw === '' && !isNew) delete RAW[id][bucket][p].password;
-      }
-    }
-    if (kind === 'web' && !urls.tenant) { delete RAW[id].web.tenant; delete RAW[id].backend.tenant; }
+    if (!input.name) return { error: [400, { ok: false, code: 'env/missing-field', error: '环境必须提供名称（name）。' }] };
     const tags = Array.isArray(input.tags) ? input.tags : String(input.tags || '').split(',').map((s) => s.trim()).filter(Boolean);
-    const base = existing || { id, createdAt: at, versionHistory: [] };
-    const next = Object.assign({}, base, { id, kind, name: input.name, version: input.version, note: input.note || '', tags, updatedAt: new Date().toISOString().slice(0, 19) + '.000Z' });
-    if (existing && input.version !== existing.version) {
-      if (!input.changeNote) return { error: [400, { ok: false, code: 'env/version-note-required', error: '版本号变化时必须填写版本变更说明' }] };
-      next.versionHistory = [{ version: existing.version, note: input.changeNote, at }].concat(existing.versionHistory || []);
+    const base = existing || { id, createdAt: at, versionHistory: [], components: [] };
+    let components = (existing ? existing.components : []).map((c) => Object.assign({}, c));
+    if (Array.isArray(input.components)) {
+      const prev = components; const next = []; const used = new Set();
+      const keyMap = {};
+      for (const item of input.components) {
+        if (!item || typeof item !== 'object') return { error: [400, { ok: false, code: 'env/invalid-input', error: 'components 必须是对象数组' }] };
+        let c;
+        if (item.key) {
+          const old = prev.find((p) => p.key === item.key);
+          if (!old && !item.type) return { error: [404, { ok: false, code: 'env/component-not-found', error: '环境 ' + id + ' 中没有标识为 ' + item.key + ' 的环境内容' }] };
+          c = old ? Object.assign({}, old) : { key: item.key };
+        } else {
+          if (!item.type) return { error: [400, { ok: false, code: 'env/invalid-input', error: '新增内容必须提供 type' }] };
+          let key = item.type; let n = 2;
+          while (used.has(key) || prev.some((p) => p.key === key)) key = item.type + '-' + (n++);
+          c = { key };
+        }
+        if (item.type && item.type !== c.type) {
+          const sameCategory = typeOf(item.type).category === typeOf(c.type).category;
+          c = sameCategory ? Object.assign({}, c) : { key: c.key, name: c.name };
+          c.type = item.type;
+        }
+        c.type = c.type || item.type;
+        const server = typeOf(c.type).category === 'server';
+        for (const f of ['name'].concat(server ? ['host', 'access', 'consoleUrl', 'service', 'serverUsername'] : ['url', 'webUsername', 'backendUsername'])) {
+          if (item[f] !== undefined) { if (item[f] === '') delete c[f]; else c[f] = item[f]; }
+        }
+        if (server) {
+          if (item.port !== undefined) { if (item.port === '') delete c.port; else c.port = Number(item.port); }
+          const inline = /^([^:]+):(\d+)$/.exec(String(c.host || ''));
+          if (inline && item.port === undefined) { c.host = inline[1]; c.port = Number(inline[2]); }
+          if (!c.host) return { error: [400, { ok: false, code: 'env/missing-field', error: '环境内容 "' + c.key + '" 是服务器类型，必须填写主机地址（host）' }] };
+        }
+        next.push(c); used.add(c.key);
+      }
+      components = next;
+      // secrets: drop removed keys, apply passwords
+      const nextSecrets = {};
+      next.forEach((c, index) => {
+        const item = input.components[index];
+        const carry = prev.some((p) => p.key === c.key) && item.key === c.key ? secretsOf(id, c.key) : {};
+        const s = compact(Object.assign({}, carry));
+        for (const f of ['webPassword', 'backendPassword', 'serverPassword']) {
+          if (item[f] === '') delete s[f]; else if (item[f]) s[f] = item[f];
+        }
+        if (Object.keys(s).length) nextSecrets[c.key] = s;
+      });
+      SECRETS[id] = nextSecrets;
     }
+    const next = Object.assign({}, base, { id, name: input.name, version: input.version === undefined ? (base.version || '') : input.version, note: input.note === undefined ? (base.note || '') : input.note, tags, components, updatedAt: new Date().toISOString().slice(0, 19) + '.000Z' });
+    if (existing && input.version !== undefined && input.version !== existing.version) next.versionHistory = [{ version: existing.version, note: input.changeNote || undefined, at }].concat(existing.versionHistory || []);
     return { env: next };
   }
 
@@ -187,11 +187,13 @@
   window.open = (url, name, features) => { window.__preview.external.push({ url: String(url), name, features }); return null; };
   window.fetch = async (url, init) => {
     const method = (init && init.method) || 'GET';
-    window.__preview.calls.push({ method, url: String(url), body: init && init.body ? String(init.body).slice(0, 400) : undefined });
+    window.__preview.calls.push({ method, url: String(url), body: init && init.body ? String(init.body).slice(0, 600) : undefined });
     await sleep(params.get('fast') ? 0 : 250);
+    const ok = (result) => ({ ok: true, status: 200, json: async () => ({ ok: true, result }) });
     const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
     const fail = (pair) => reply(pair[0], pair[1]);
     const u = String(url);
+    if (u.endsWith('/types')) return ok({ types: TYPES });
     if (view === 'error' && u.endsWith('/envs') && method === 'GET') return reply(500, { ok: false, code: 'env/storage', error: '无法读取环境列表：存储后端未就绪' });
     if (u.endsWith('/settings')) {
       if (method === 'POST') {
@@ -202,34 +204,34 @@
         if (input.serverUsername !== undefined) SETTINGS.serverUsername = input.serverUsername || BUILTIN.serverUsername;
         if (input.serverPassword !== undefined) { if (input.serverPassword) DEFAULTS.serverPassword = input.serverPassword; else delete DEFAULTS.serverPassword; }
       }
-      return reply(200, { settings: viewSettings() });
+      return ok({ settings: viewSettings() });
     }
     if (u.endsWith('/envs')) {
-      if (method === 'GET') return reply(200, { envs: view === 'empty' ? [] : ENVS(), settings: viewSettings() });
+      if (method === 'GET') return ok({ envs: view === 'empty' ? [] : ENVS(), settings: viewSettings(), types: TYPES });
       const input = JSON.parse(init.body);
       const existing = findMeta(input.id);
       const applied = applyInput(existing, input);
       if (applied.error) return fail(applied.error);
       if (existing) META.splice(META.indexOf(existing), 1, applied.env); else META.unshift(applied.env);
-      return reply(200, { env: envView(applied.env), created: !existing, settings: viewSettings() });
+      return ok({ env: envView(applied.env), created: !existing, settings: viewSettings(), types: TYPES });
     }
     const m = /^\/api\/env-manager\/envs\/([^/]+)(\/secrets)?$/.exec(u);
     if (!m) return reply(404, { ok: false, code: 'env/not-found', error: '接口不存在' });
     const existing = findMeta(m[1]);
     if (!existing) return reply(404, { ok: false, code: 'env/not-found', error: '环境不存在' });
-    if (m[2]) return reply(200, { accounts: resolve(m[1]).accounts });
+    if (m[2]) return ok({ accounts: resolve(m[1]).accounts });
     if (method === 'POST') {
       const input = JSON.parse(init.body);
       const applied = applyInput(existing, input);
       if (applied.error) return fail(applied.error);
       META.splice(META.indexOf(existing), 1, applied.env);
-      return reply(200, { env: envView(applied.env), created: false, settings: viewSettings() });
+      return ok({ env: envView(applied.env), created: false, settings: viewSettings(), types: TYPES });
     }
-    if (method === 'DELETE') { META.splice(META.indexOf(existing), 1); return reply(200, { id: m[1] }); }
-    return reply(200, { env: envView(existing), settings: viewSettings() });
+    if (method === 'DELETE') { META.splice(META.indexOf(existing), 1); return ok({ id: m[1] }); }
+    return ok({ env: envView(existing), settings: viewSettings(), types: TYPES });
   };
   window.__preview.envs = ENVS;
-  window.__preview.raw = RAW;
+  window.__preview.raw = SECRETS;
 </script>
 <script>document.write('<script src="../../client.js?v=' + Date.now() + '"><\/script>');</script>
 <script>
@@ -251,23 +253,22 @@
     get() { return undefined; },
   });
   const ctx = makeCtx();
-  const settings = window.__preview.envs().length ? { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: true, hasDefaultServerPassword: false } : {};
+  const settings = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: true, hasDefaultServerPassword: false };
   const byId = (id) => ENVS().find((e) => e.id === id) || ENVS()[0];
   const env = byId(paramId);
   const noop = () => {};
   const open = (url) => I.jump(ctx, url, false);
-  const openExt = (url) => I.jump(ctx, url, true);
   const rootEl = document.getElementById('root');
   let tree = null;
   const page = (child, extra) => h('div', { className: 'harness-shell' }, h('div', { className: 'dem-page' }, h('div', Object.assign({ className: 'dem-page-inner' }, extra || {}), child)));
-  const cardProps = (e) => ({ env: e, onOpen: open, onOpenInApp: open, onOpenDetail: noop, onEdit: noop, onDeleted: noop });
+  const cardProps = (e) => ({ env: e, types: TYPES, onOpen: open, onOpenInApp: open, onOpenDetail: noop, onEdit: noop, onDeleted: noop });
   switch (view) {
     case 'page': case 'empty': case 'error': tree = h(EnvPageWrap, { ctx }); break;
-    case 'detail': tree = page(h(I.EnvDetail, Object.assign({ env, onBack: noop, onEdit: noop, onDeleted: noop }, { onOpen: open, onOpenInApp: open }))); break;
-    case 'edit': tree = page(h(I.EnvForm, { initial: env, settings, onSaved: noop, onCancel: noop })); break;
-    case 'new': tree = page(h(I.EnvForm, { settings, onSaved: noop, onCancel: noop })); break;
+    case 'detail': tree = page(h(I.EnvDetail, { env, types: TYPES, onBack: noop, onEdit: noop, onDeleted: noop, onOpen: open, onOpenInApp: open })); break;
+    case 'edit': tree = page(h(I.EnvForm, { initial: env, settings, types: TYPES, onSaved: noop, onCancel: noop })); break;
+    case 'new': tree = page(h(I.EnvForm, { settings, types: TYPES, onSaved: noop, onCancel: noop })); break;
     case 'panel': tree = h('div', { className: 'harness-side' }, h(I.EnvPanel, { ctx })); break;
-    case 'card': tree = page(h('div', { className: 'dem-grid' }, h(I.EnvCard, cardProps(byId('uat'))), h(I.EnvCard, cardProps(byId('demo'))), h(I.EnvCard, cardProps(byId('dns'))))); break;
+    case 'card': tree = page(h('div', { className: 'dem-grid' }, h(I.EnvCard, cardProps(byId('prod'))), h(I.EnvCard, cardProps(byId('uat'))), h(I.EnvCard, cardProps(byId('dns'))))); break;
     case 'card-compact': tree = h('div', { className: 'harness-side' }, h('div', { className: 'dem-panel' }, h(I.EnvCard, Object.assign({ compact: true }, cardProps(byId('jump')))))); break;
     case 'settings': tree = page(h('div', { style: { minHeight: '100vh' } }, h(I.SettingsDialog, { settings, onClose: noop, onSaved: noop }))); break;
     case 'header': tree = page(h('div', { className: 'dem-row', style: { gap: 12, alignItems: 'center' } }, h(I.OpenButton, { ctx }), h(I.PanelIcon, { size: 16 }), h(I.PanelIcon, { size: 18 }))); break;
