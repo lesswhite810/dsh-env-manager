@@ -1,0 +1,112 @@
+# dsh-env-manager — 环境管理插件
+
+在 DeepSeek Harness 对话过程中查询、修改、跳转各个环境。每个环境包含：
+
+- **业务面**（必须）与 **管理面**（必须）：各自的访问地址 + **Web 登录账号 / 密码** + **后端账号 / 密码**
+- **租户面**（可选）：地址 + Web 登录账号 / 密码 + 后端账号 / 密码；未配置地址时不展示
+- **版本**与**版本历史**：版本号变更时自动记录旧版本与变更说明
+- 标签、备注
+
+密码不会出现在配置或对话历史中：它们保存在 DSH 凭据存储（`credentials`），只有显式「显示 / 复制」或工具参数 `revealSecrets: true` 时才会返回。
+
+## 账号规则
+
+| 项目 | 规则 |
+| --- | --- |
+| Web 登录账号 | 每个面默认 `admin`，可按环境 / 按面单独设置；默认值可在「默认账号」中修改 |
+| Web 登录密码 | **管理面必填**；业务面 / 租户面留空则「同管理面 Web 密码」，也可单独设置 |
+| 后端账号 | 每个面默认 `sopuser`，可单独设置；默认值可在「默认账号」中修改 |
+| 后端密码 | 优先级：该面自设 → 「默认账号」中设置的默认后端密码 → 管理面 Web 密码 |
+| 来源标记 | 界面上以小标签显示每个值的来源：`自定义` / `默认`（默认账号）/ `同管理面`（继承管理面 Web 密码）/ `默认`（默认后端密码）/ `未设置` |
+
+## 安装
+
+在 DSH 中对插件管理器执行 `install_bundle`，`target` 为本目录的绝对路径，例如：
+
+```
+plugin_manager install_bundle target=D:\Code\dsh-env-manager
+```
+
+安装后：
+
+- 左侧导航栏新增「环境管理」入口，打开**整页 GUI**（与「插件」页同级）
+- 会话头部新增「环境」按钮，一键打开整页 GUI
+- 右侧栏新增「环境管理」紧凑面板（指南页也有入口），可一键切到整页
+- 新增斜杠命令 `/env`
+- 新增 Agent 工具 `env_list` / `env_get` / `env_save` / `env_settings` / `env_delete` / `env_open`
+
+> 安装为目录链接方式。修改 `client.js` / `index.js` 后需重启插件（插件页禁用再启用）并刷新页面才能加载新版本。
+
+## 图形界面
+
+界面文案全部为中文；所有颜色取自 DSH 主题 token，自动适配明 / 暗主题。
+
+### 整页 GUI（左侧导航栏「环境管理」 / 会话头部「环境」）
+
+- **环境列表**：卡片网格展示每个环境的名称、ID、标签、版本、每个面的地址与账号摘要（`Web admin •••••• ［同管理面］`、`后端 sopuser •••••• ［默认］`）、更新时间；顶部有搜索框（按名称、地址、账号、标签等搜索）、标签筛选、统计（环境总数 / 含租户面 / 自定义账号 / 缺少管理面密码）、「默认账号」「刷新」「新建环境」按钮
+- **每个地址**：点击地址用系统浏览器打开；「在应用内打开」「在浏览器中打开」「复制地址」按钮
+- **租户面未配置时不展示**（卡片、详情页、`env_open` 输出均省略该面）；缺少管理面地址的旧数据保留「未配置」提示
+- **详情页**：按面分块展示访问地址（打开 / 应用内打开 / 复制）、Web 登录与后端账号（显示 / 复制密码，默认打码，并标注密码来源）、版本历史时间线、备注与创建 / 更新时间、编辑、两步确认删除
+- **新建 / 编辑表单**：基本信息 → 管理面（地址必填、Web 密码必填）→ 业务面（地址必填）→ 租户面（可选，填写地址后才出现账号项）；每个面可填 Web 账号 / Web 密码 / 后端账号 / 后端密码，留空即采用默认或继承规则；编辑时密码留空表示保持不变，可勾选「清除自设密码」恢复默认 / 继承；版本号变化时必须填写变更说明
+- **默认账号**（页头齿轮）：设置默认 Web 账号（初始 `admin`）、默认后端账号（初始 `sopuser`）、默认后端密码（留空 = 不设置，恢复为「同管理面 Web 密码」）
+- 窄屏自动切换为单列布局
+
+### 右侧栏面板
+
+- 紧凑卡片：每个面的地址与跳转按钮、Web / 后端账号摘要、显示 / 复制密码、版本历史、编辑、两步确认删除、「打开完整页面」按钮；可直接新建环境
+
+### 主题适配
+
+- 颜色全部通过 `--dem-*` 变量映射到 DSH 的 `--dsw-alias-*` / `--dsw-specific-*` token，例如主按钮 = `--dsw-alias-button-primary-fill`（文字用 `--dsw-alias-label-primary-foreground`），链接 = `--dsw-alias-link`，卡片 = `--dsw-alias-card-fill`，输入框 = `--dsw-specific-input-major`
+- 对 DSH 原始 token 对比度不足 AA 的几处（次要文字、说明文字、链接、危险色、警告色）用 `color-mix()` 向前景色混合，在明暗两种主题下都满足 WCAG AA 4.5:1
+- 图标全部使用 `currentColor` 单色绘制，跟随主题自动变色
+
+### 对话中的用法
+
+| 你可以说 | 调用的工具 |
+| --- | --- |
+| 「列出所有测试环境」 | `env_list` |
+| 「dev 环境管理面的 Web 密码是多少」 | `env_get(id="dev", revealSecrets=true)` |
+| 「把 test 环境升到 v2.3.0，业务面地址改成 …」 | `env_save(id="test", version="v2.3.0", changeNote="…", businessUrl="…")` |
+| 「新增一个预发环境，带租户面」 | `env_save(id="uat", name="预发", businessUrl="…", adminUrl="…", adminWebPassword="…", tenantUrl="…")` |
+| 「uat 业务面的后端密码单独设成 xxx」 | `env_save(id="uat", businessBackendPassword="xxx")` |
+| 「默认后端账号改成 sysop」 | `env_settings(backendUsername="sysop")` |
+| 「打开 prod 的管理面」 | `env_open(id="prod", plane="admin")` → 助手给出可点击链接，面板内可直接跳转 |
+| `/env`、`/env dev`、`/env dev --reveal` | 斜杠命令 |
+
+`env_save` 参数（省略 = 保持不变，空字符串 = 清除自设值恢复默认 / 继承）：`id`、`name`、`version`、`changeNote`、`businessUrl`、`adminUrl`、`tenantUrl`，以及每个面的 `adminWebUsername` / `adminWebPassword` / `adminBackendUsername` / `adminBackendPassword`（业务面 `business*`，租户面 `tenant*`）。新建环境时 `adminWebPassword` 必填。
+
+`env_settings` 参数：`webUsername`、`backendUsername`、`backendPassword`；不带参数调用即查看当前默认值。
+
+## 数据存储
+
+- 环境记录：DSH storage domain `envmanager`（表 `envs`、`settings`），由 profile 的 storage backend（默认 JSON 文件）持久化。
+- 密码：DSH credentials，key 为 `envmanager/<envId>`，grant 记录 `{ web: { admin?, business?, tenant? }, backend: { admin?, business?, tenant? } }`；默认后端密码保存在 `envmanager/defaults`。
+- 旧版数据（单一登录账号 / 后台账号、`loginPassword` / `adminPassword`）在读取时自动映射到新结构，再次保存后完成迁移。
+
+## 开发
+
+纯 JavaScript，无需构建。Host 半部见 `index.js`，Client 半部见 `client.js`，Client 通过 `/api/env-manager/*` HTTP 路由与 Host 通信（沿用 DSH 的 Origin / Fetch Metadata 校验）。
+
+运行测试（单元 + Host 集成 + Client 冒烟，PowerShell）：
+
+```
+cd D:\Code\dsh-env-manager
+node .test/stubs.mjs; node .test/run.mjs; node .test/integration.mjs; node .test/client.mjs
+Remove-Item -Recurse -Force node_modules/@deepseek-ai   # 清理测试桩，避免遮蔽真实的 DSH 包
+```
+
+### 界面预览
+
+`.test/preview/index.html` 是一个独立的预览页：加载真实的 `client.js`、React 和 DSH 主题样式（`.test/deps/design-platform.css`），用 mock 数据渲染各个视图（mock 完整实现了账号继承 / 默认值规则，可新建、编辑、改默认账号），便于在浏览器中检查明暗主题效果：
+
+```
+file:///D:/Code/dsh-env-manager/.test/preview/index.html?view=page&theme=light&fast=1
+```
+
+- `view`：`page` | `detail` | `edit` | `new` | `panel` | `card` | `card-compact` | `settings` | `header` | `empty` | `error`
+- `theme`：`light` | `dark`
+- `id`：`detail` / `edit` 视图指定的环境 ID
+- `fast=1`：去掉模拟网络延迟
+
+控制台执行 `window.__audit()` 可对当前页面做 WCAG 对比度检查。`.test/preview/shot-*.png` 为最近一次截图。

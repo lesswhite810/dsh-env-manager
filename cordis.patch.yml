@@ -1,0 +1,3 @@
+- insert:
+    - id: env-manager
+      name: '@local/dsh-env-manager'

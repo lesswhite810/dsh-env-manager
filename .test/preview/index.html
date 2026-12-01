@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>环境管理 · 预览</title>
+<link rel="stylesheet" href="../deps/design-platform.css">
+<style>
+  html, body { height: 100%; margin: 0; }
+  body {
+    background-color: var(--dsw-alias-bg-base);
+    color: var(--dsw-alias-label-primary);
+    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    font-size: 14px;
+  }
+  #root { height: 100%; }
+  .harness-shell { height: 100%; }
+  .harness-side { width: 380px; height: 100vh; border-left: 1px solid var(--dsw-alias-border-l2); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="../deps/node_modules/react/umd/react.development.js"></script>
+<script src="../deps/node_modules/react-dom/umd/react-dom.development.js"></script>
+<script>
+  // ---- harness bootstrap (runs before client.js) ----
+  const params = new URLSearchParams(location.search);
+  const theme = params.get('theme') || 'light';
+  if (theme === 'dark') document.body.setAttribute('data-ds-dark-theme', '');
+  const view = params.get('view') || 'page';
+  const paramId = params.get('id') || 'dev';
+  window.__preview = { calls: [], theme, view };
+
+  let mod = null;
+  window.__ModuleLoader__ = {
+    load(arg) {
+      mod = arg.factory((name) => {
+        if (name === 'react') return window.React;
+        throw new Error('unexpected require: ' + name);
+      });
+    },
+  };
+
+  // ---- 与 Host (index.js) 相同语义的迷你实现：默认账号 + 继承规则 ----
+  const at = '2026-11-28T09:12:00.000Z';
+  const LABEL = { business: '业务面', admin: '管理面', tenant: '租户面' };
+  const BUILTIN = { webUsername: 'admin', backendUsername: 'sopuser' };
+  const SETTINGS = { webUsername: 'admin', backendUsername: 'sopuser' };
+  const DEFAULTS = { backendPassword: 'Sop-db!2026' };
+  const META = [
+    { id: 'dev', name: '开发环境', version: 'v1.1.0', tags: ['dev', '内部'], note: '每周三晚自动重建数据库，重建期间不可用。',
+      versionHistory: [{ version: 'v1.0.2', note: '升级到 1.1 分支', at }, { version: 'v1.0.0', note: '', at }], createdAt: at, updatedAt: at },
+    { id: 'test', name: '测试环境', version: 'v1.0.3', tags: ['test'], note: '', versionHistory: [], createdAt: at, updatedAt: at },
+    { id: 'uat', name: 'UAT 验收环境（华东区财务共享中心专用）', version: 'v2.0.0-rc.1', tags: ['uat', '验收', '华东'], note: '',
+      versionHistory: [{ version: 'v1.9.0', note: ' RC 发布', at }], createdAt: at, updatedAt: at },
+    { id: 'prod', name: '生产环境', version: 'v3.4.1', tags: ['prod', '华东', '金融', '核心系统'],
+      note: '变更需走审批流程；发布窗口每周二、四 22:00–24:00。联系人：运维值班群。',
+      versionHistory: [{ version: 'v3.4.0', note: '热修复', at }, { version: 'v3.3.2', note: '新增导出', at }, { version: 'v3.3.0', note: '', at }, { version: 'v3.2.0', note: '网关升级', at }, { version: 'v3.1.0', note: '初始化记录', at }],
+      createdAt: at, updatedAt: at },
+    { id: 'demo', name: '演示环境（旧数据）', version: 'v0.9.0', tags: [], note: '旧版本插件创建的环境：没有管理面，也缺少管理面 Web 密码。', versionHistory: [], createdAt: at, updatedAt: at },
+  ];
+  const URLS = {
+    dev: { business: 'https://dev.example.com/', admin: 'https://admin-dev.example.com/' },
+    test: { business: 'https://test.example.com/app/', admin: 'https://admin-test.example.com/', tenant: 'https://tenant-test.example.com/' },
+    uat: { business: 'https://uat.example.com/', admin: 'https://admin.uat.example.com/', tenant: 'https://tenant.uat.example.com/' },
+    prod: { business: 'https://app.example-corporation.internal/portal/', admin: 'https://admin.example-corporation.internal/', tenant: 'https://tenant.example-corporation.internal/' },
+    demo: { business: 'https://demo.some-really-long-domain-name-for-overflow-testing.example-corporation.internal/portal/entry?from=env-manager' },
+  };
+  // 自定义值（相当于 credentials + 记录里的自定义用户名）；缺省即走默认 / 继承
+  const RAW = {
+    dev: { web: { admin: { password: 'Adm!n-dev' }, business: { username: 'devops' } }, backend: { admin: { password: 'Db-dev#1' } } },
+    test: { web: { admin: { password: 'Adm!n-test' } } },
+    uat: { web: { admin: { password: 'Adm!n-uat', username: 'administrator' }, tenant: { password: 'T-uat-2026' } }, backend: { business: { username: 'svc_uat' } } },
+    prod: { web: { admin: { password: 'prod-Adm!n-x' }, business: { password: 'P-biz' }, tenant: { password: 'P-tenant' } }, backend: { admin: { password: 'P-db-admin' }, tenant: { password: '' } } },
+    demo: { web: {}, backend: {} },
+  };
+  const rawOf = (id, kind, plane) => (RAW[id] && RAW[id][kind] && RAW[id][kind][plane]) || {};
+  function resolve(id) {
+    const urls = URLS[id] || {};
+    const adminWebPw = rawOf(id, 'web', 'admin').password || '';
+    const planes = {}; const accounts = { web: {}, backend: {} };
+    for (const kind of ['business', 'admin', 'tenant']) {
+      const url = urls[kind];
+      if (!url) continue;
+      const w = rawOf(id, 'web', kind); const b = rawOf(id, 'backend', kind);
+      const webUsername = w.username || SETTINGS.webUsername;
+      const webPassword = w.password || (kind !== 'admin' ? adminWebPw : '');
+      const webSource = w.password ? 'custom' : (kind !== 'admin' && adminWebPw ? 'admin' : 'none');
+      const backendUsername = b.username || SETTINGS.backendUsername;
+      const backendPassword = b.password || DEFAULTS.backendPassword || adminWebPw;
+      const backendSource = b.password ? 'custom' : (DEFAULTS.backendPassword ? 'config' : (adminWebPw ? 'admin' : 'none'));
+      planes[kind] = { url, label: LABEL[kind],
+        web: { username: webUsername, usernameSource: w.username ? 'custom' : 'default', hasPassword: !!webPassword, passwordSource: webSource },
+        backend: { username: backendUsername, usernameSource: b.username ? 'custom' : 'default', hasPassword: !!backendPassword, passwordSource: backendSource } };
+      accounts.web[kind] = { username: webUsername, password: webPassword, source: webSource };
+      accounts.backend[kind] = { username: backendUsername, password: backendPassword, source: backendSource };
+    }
+    return { planes, accounts, missingAdminPassword: !adminWebPw };
+  }
+  const envView = (meta) => Object.assign({}, meta, { planes: resolve(meta.id).planes, missingAdminPassword: resolve(meta.id).missingAdminPassword });
+  const viewSettings = () => ({ webUsername: SETTINGS.webUsername, backendUsername: SETTINGS.backendUsername, hasDefaultBackendPassword: !!DEFAULTS.backendPassword });
+  const ENVS = () => META.map(envView);
+  const findMeta = (id) => META.find((e) => e.id === id);
+
+  function applyInput(existing, input) {
+    const id = input.id;
+    const isNew = !existing;
+    if (isNew) {
+      if (!input.adminWebPassword) return { error: [400, { ok: false, code: 'env/admin-password-required', error: '管理面 Web 密码必填' }] };
+      RAW[id] = { web: {}, backend: {} }; URLS[id] = {};
+    }
+    const urls = URLS[id];
+    for (const p of ['business', 'admin', 'tenant']) { const key = p + 'Url'; if (input[key] !== undefined) { if (input[key]) urls[p] = input[key]; else delete urls[p]; } }
+    if (!urls.business || !urls.admin) return { error: [400, { ok: false, code: 'env/missing-field', error: '环境必须同时提供业务面与管理面地址' }] };
+    for (const kind of ['Web', 'Backend']) {
+      const bucket = kind.toLowerCase();
+      for (const p of ['business', 'admin', 'tenant']) {
+        const u = input[p + kind + 'Username']; const pw = input[p + kind + 'Password'];
+        if ((u === undefined && pw === undefined) || !urls[p]) continue;
+        RAW[id][bucket][p] = RAW[id][bucket][p] || {};
+        if (u !== undefined) { if (u) RAW[id][bucket][p].username = u; else delete RAW[id][bucket][p].username; }
+        if (pw) RAW[id][bucket][p].password = pw;
+        else if (pw === '' && !isNew) delete RAW[id][bucket][p].password;
+      }
+    }
+    if (!urls.tenant) { delete RAW[id].web.tenant; delete RAW[id].backend.tenant; }
+    const tags = Array.isArray(input.tags) ? input.tags : String(input.tags || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const base = existing || { id, createdAt: at, versionHistory: [] };
+    const next = Object.assign({}, base, { id, name: input.name, version: input.version, note: input.note || '', tags, updatedAt: new Date().toISOString().slice(0, 19) + '.000Z' });
+    if (existing && input.version !== existing.version) {
+      if (!input.changeNote) return { error: [400, { ok: false, code: 'env/version-note-required', error: '版本号变化时必须填写版本变更说明' }] };
+      next.versionHistory = [{ version: existing.version, note: input.changeNote, at }].concat(existing.versionHistory || []);
+    }
+    return { env: next };
+  }
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 有状态的 mock：POST 新建/修改、DELETE 删除、设置修改都会反映到数据，便于验证交互闭环
+  window.__preview.external = [];
+  window.open = (url, name, features) => { window.__preview.external.push({ url: String(url), name, features }); return null; };
+  window.fetch = async (url, init) => {
+    const method = (init && init.method) || 'GET';
+    window.__preview.calls.push({ method, url: String(url), body: init && init.body ? String(init.body).slice(0, 400) : undefined });
+    await sleep(params.get('fast') ? 0 : 250);
+    const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+    const fail = (pair) => reply(pair[0], pair[1]);
+    const u = String(url);
+    if (view === 'error' && u.endsWith('/envs') && method === 'GET') return reply(500, { ok: false, code: 'env/storage', error: '无法读取环境列表：存储后端未就绪' });
+    if (u.endsWith('/settings')) {
+      if (method === 'POST') {
+        const input = JSON.parse(init.body);
+        if (input.webUsername !== undefined) SETTINGS.webUsername = input.webUsername || BUILTIN.webUsername;
+        if (input.backendUsername !== undefined) SETTINGS.backendUsername = input.backendUsername || BUILTIN.backendUsername;
+        if (input.backendPassword !== undefined) { if (input.backendPassword) DEFAULTS.backendPassword = input.backendPassword; else delete DEFAULTS.backendPassword; }
+      }
+      return reply(200, { settings: viewSettings() });
+    }
+    if (u.endsWith('/envs')) {
+      if (method === 'GET') return reply(200, { envs: view === 'empty' ? [] : ENVS(), settings: viewSettings() });
+      const input = JSON.parse(init.body);
+      const existing = findMeta(input.id);
+      const applied = applyInput(existing, input);
+      if (applied.error) return fail(applied.error);
+      if (existing) META.splice(META.indexOf(existing), 1, applied.env); else META.unshift(applied.env);
+      return reply(200, { env: envView(applied.env), created: !existing, settings: viewSettings() });
+    }
+    const m = /^\/api\/env-manager\/envs\/([^/]+)(\/secrets)?$/.exec(u);
+    if (!m) return reply(404, { ok: false, code: 'env/not-found', error: '接口不存在' });
+    const existing = findMeta(m[1]);
+    if (!existing) return reply(404, { ok: false, code: 'env/not-found', error: '环境不存在' });
+    if (m[2]) return reply(200, { accounts: resolve(m[1]).accounts });
+    if (method === 'POST') {
+      const input = JSON.parse(init.body);
+      const applied = applyInput(existing, input);
+      if (applied.error) return fail(applied.error);
+      META.splice(META.indexOf(existing), 1, applied.env);
+      return reply(200, { env: envView(applied.env), created: false, settings: viewSettings() });
+    }
+    if (method === 'DELETE') { META.splice(META.indexOf(existing), 1); return reply(200, { id: m[1] }); }
+    return reply(200, { env: envView(existing), settings: viewSettings() });
+  };
+  window.__preview.envs = ENVS;
+  window.__preview.raw = RAW;
+</script>
+<script>document.write('<script src="../../client.js?v=' + Date.now() + '"><\/script>');</script>
+<script>
+  // ---- render ----
+  const React = window.React;
+  const h = React.createElement;
+  const I = mod.__internals;
+  const calls = window.__preview.calls;
+  const makeCtx = () => ({
+    layout: {
+      panelInfo: { subscribe(fn) { fn(); return () => {}; }, getSnapshot() { return { activePanelId: 'env-manager' }; } },
+      selectPanel(id) { calls.push({ selectPanel: id }); },
+    },
+    sidebarRight: {
+      openTab(kind, opts) { calls.push({ openTab: kind, opts }); },
+      openTabIn(sessionId, kind, opts) { calls.push({ openTabIn: kind, sessionId, opts }); },
+    },
+    effect(fn) { const d = fn(); return typeof d === 'function' ? d : () => {}; },
+    get() { return undefined; },
+  });
+  const ctx = makeCtx();
+  const settings = window.__preview.envs().length ? { webUsername: 'admin', backendUsername: 'sopuser', hasDefaultBackendPassword: true } : {};
+  const env = ENVS().find((e) => e.id === paramId) || ENVS()[0];
+  const noop = () => {};
+  const open = (url) => I.jump(ctx, url, false);
+  const openExt = (url) => I.jump(ctx, url, true);
+  const rootEl = document.getElementById('root');
+  let tree = null;
+  const page = (child, extra) => h('div', { className: 'harness-shell' }, h('div', { className: 'dem-page' }, h('div', Object.assign({ className: 'dem-page-inner' }, extra || {}), child)));
+  switch (view) {
+    case 'page': case 'empty': case 'error': tree = h(EnvPageWrap, { ctx }); break;
+    case 'detail': tree = page(h(I.EnvDetail, { env, onBack: noop, onEdit: noop, onDeleted: noop, onOpen: open, onOpenInApp: open })); break;
+    case 'edit': tree = page(h(I.EnvForm, { initial: env, settings, onSaved: noop, onCancel: noop })); break;
+    case 'new': tree = page(h(I.EnvForm, { settings, onSaved: noop, onCancel: noop })); break;
+    case 'panel': tree = h('div', { className: 'harness-side' }, h(I.EnvPanel, { ctx })); break;
+    case 'card': tree = page(h('div', { className: 'dem-grid' }, h(I.EnvCard, { env: ENVS()[2], onOpen: open, onOpenInApp: open, onOpenDetail: noop, onEdit: noop, onDeleted: noop }), h(I.EnvCard, { env: ENVS()[4], onOpen: open, onOpenInApp: open, onOpenDetail: noop, onEdit: noop, onDeleted: noop }))); break;
+    case 'card-compact': tree = h('div', { className: 'harness-side' }, h('div', { className: 'dem-panel' }, h(I.EnvCard, { env: ENVS()[2], compact: true, onOpen: open, onOpenInApp: open, onOpenDetail: noop, onEdit: noop, onDeleted: noop }))); break;
+    case 'settings': tree = page(h('div', { style: { minHeight: '100vh' } }, h(I.SettingsDialog, { settings, onClose: noop, onSaved: noop }))); break;
+    case 'header': tree = page(h('div', { className: 'dem-row', style: { gap: 12, alignItems: 'center' } }, h(I.OpenButton, { ctx }), h(I.PanelIcon, { size: 16 }), h(I.PanelIcon, { size: 18 }))); break;
+    default: tree = h('div', null, 'unknown view');
+  }
+  function EnvPageWrap({ ctx }) { return h(I.EnvPage, { ctx }); }
+  // apply() too, so the real stylesheet + registrations run exactly as in DSH.
+  mod.apply(Object.assign({ slots: { register() {}, inject() {} } }, ctx));
+  ReactDOM.createRoot(rootEl).render(tree);
+
+  // ---- contrast / theme audit: window.__audit() ----
+  (() => {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+    const c2 = cv.getContext('2d', { willReadFrequently: true });
+    const parse = (color) => { c2.clearRect(0, 0, 1, 1); c2.fillStyle = '#000'; c2.fillStyle = color; c2.fillRect(0, 0, 1, 1); const d = c2.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
+    const lum = ([r, g, b]) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+    const ratio = (a, b) => { const [l1, l2] = [lum(a), lum(b)].sort((x, y) => y - x); return (l1 + 0.05) / (l2 + 0.05); };
+    const over = (top, bottom) => [0, 1, 2].map((i) => top[i] * top[3] + bottom[i] * (1 - top[3])).concat([1]);
+    const bgOf = (el) => {
+      const chain = []; let node = el;
+      while (node && node !== document.documentElement) { const c = parse(getComputedStyle(node).backgroundColor); if (c[3] > 0) chain.push({ c, tag: node.tagName.toLowerCase() + (node.className && typeof node.className === 'string' ? '.' + node.className.split(' ').join('.') : '') }); node = node.parentElement; }
+      let base = theme === 'dark' ? [18, 18, 20, 1] : [255, 255, 255, 1]; // html fallback
+      for (const item of chain.reverse()) base = over(item.c, base);
+      return base;
+    };
+    window.__audit = (opts) => {
+      const min = (opts && opts.min) || 4.5;
+      const scope = document.querySelector('#root');
+      const issues = []; const checked = [];
+      const walk = (el) => {
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || el.closest('[disabled],.dem-skeleton')) return;
+        const own = Array.from(el.childNodes).filter((n) => n.nodeType === 3 && n.textContent.trim()).map((n) => n.textContent.trim()).join(' ');
+        if (own) {
+          const fg = parse(cs.color); const bg = bgOf(el);
+          const size = parseFloat(cs.fontSize); const bold = parseInt(cs.fontWeight, 10) >= 600;
+          const large = size >= 24 || (size >= 18.66 && bold);
+          const r = ratio(fg, bg); const need = large ? 3 : min;
+          const name = el.tagName.toLowerCase() + (typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\s+/).join('.') : '');
+          const item = { name, text: own.slice(0, 28), fg: cs.color, bg: `rgb(${bg[0].toFixed(0)},${bg[1].toFixed(0)},${bg[2].toFixed(0)})`, ratio: +r.toFixed(2), size };
+          checked.push(item);
+          if (r < need) issues.push(item);
+        }
+        for (const child of el.children) walk(child);
+      };
+      walk(scope);
+      // inputs without text: check value + placeholder contrast
+      const inputs = [];
+      for (const el of scope.querySelectorAll('input, textarea')) {
+        if (el.disabled) continue;
+        const cs = getComputedStyle(el); const bg = bgOf(el); const fg = parse(cs.color);
+        const ph = el.placeholder ? getComputedStyle(el, '::placeholder').color : null;
+        inputs.push({ name: (el.className || el.type) + (el.placeholder ? ' [' + el.placeholder.slice(0, 16) + ']' : ''), value: el.value.slice(0, 20), valueRatio: +ratio(fg, bg).toFixed(2), placeholderRatio: ph ? +ratio(parse(ph), bg).toFixed(2) : null });
+      }
+      return { theme, view, checked: checked.length, issues, inputs, textCount: checked.length };
+    };
+  })();
+</script>
+</body>
+</html>
