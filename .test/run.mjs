@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   slugifyId, compact, computeNextEnv, computeSecretsPatch, normalizeSecrets, resolveAccounts, viewOf, accountsOf,
   envSchema, settingsSchema, EnvError, envDomain, API_PREFIX, DEFAULT_SETTINGS,
+  envKind, normalizeHost, resolveServerAccount, serverLoginCommand, ENV_KINDS, SERVER_ACCESS_LABELS,
 } from '../index.js'
 
 const NOW = '2026-12-01T07:00:00.000Z'
@@ -42,9 +43,47 @@ assert.equal(created.businessBackendUsername, 'svc')
 assert.equal(created.businessWebUsername, undefined, 'unset usernames are omitted (resolved from defaults at read time)')
 assert.equal(created.tenantWebUsername, undefined)
 assert.equal(created.createdAt, NOW)
+assert.equal(created.kind, 'web', 'kind defaults to web')
 envSchema.parse(created)
 assert.throws(() => computeNextEnv(null, { id: 'x', name: 'X', businessUrl: 'https://b.example.com' }), code('env/missing-field'), 'adminUrl required on create')
+assert.throws(() => computeNextEnv(null, { id: 'x', name: 'X', kind: 'db' }), code('env/invalid-kind'))
 console.log('✓ computeNextEnv create')
+
+// computeNextEnv — server kind
+const server = computeNextEnv(null, { id: 'dns', name: 'DNS 服务器', kind: 'Server', host: '192.168.1.53', service: 'DNS / DHCP', serverPassword: 'pw' }, NOW)
+assert.equal(server.kind, 'server'); assert.equal(server.host, '192.168.1.53'); assert.equal(server.access, 'ssh', 'ssh by default')
+assert.equal(server.port, undefined); assert.equal(server.service, 'DNS / DHCP'); assert.equal(server.serverUsername, undefined)
+assert.equal(server.businessUrl, undefined); assert.equal(server.serverPassword, undefined, 'password never lands in the record')
+envSchema.parse(server)
+assert.equal(envKind(server), 'server'); assert.equal(envKind({ ...base() }), 'web', 'legacy records are web kind'); assert.equal(envKind(undefined), 'web')
+const server2 = computeNextEnv(server, { host: 'dns.example.com:2222', access: 'rdp', port: 3390, serverUsername: 'ops' }, NOW)
+assert.equal(server2.host, 'dns.example.com'); assert.equal(server2.port, 3390, 'explicit port wins over host:port'); assert.equal(server2.access, 'rdp'); assert.equal(server2.serverUsername, 'ops')
+assert.equal(server2.service, 'DNS / DHCP', 'omitted field kept')
+const server3 = computeNextEnv(null, { id: 'web-console', name: 'X', kind: 'server', host: '10.0.0.5', consoleUrl: 'https://10.0.0.5:8443/' }, NOW)
+assert.equal(server3.access, 'web', 'web when consoleUrl given'); assert.equal(server3.consoleUrl, 'https://10.0.0.5:8443/')
+const server4 = computeNextEnv(server, { host: '[::1]:22' }, NOW)
+assert.equal(server4.host, '[::1]', 'IPv6 stored with brackets'); assert.equal(server4.port, 22)
+assert.equal(serverLoginCommand(viewOf(server4, {})), 'ssh root@::1', 'default ssh port omitted; IPv6 brackets stripped')
+assert.throws(() => computeNextEnv(null, { id: 'x', name: 'X', kind: 'server' }), code('env/missing-field'), 'host required')
+assert.throws(() => computeNextEnv(null, { id: 'x', name: 'X', kind: 'server', host: 'http://1.2.3.4/' }), code('env/invalid-host'))
+assert.throws(() => computeNextEnv(null, { id: 'x', name: 'X', kind: 'server', host: '1.2.3.4', port: 70000 }), code('env/invalid-port'))
+assert.throws(() => computeNextEnv(null, { id: 'x', name: 'X', kind: 'server', host: '1.2.3.4', access: 'telnet' }), code('env/invalid-access'))
+assert.throws(() => computeNextEnv(null, { id: 'x', name: 'X', kind: 'server', host: '1.2.3.4', consoleUrl: 'ftp://x' }), code('env/invalid-url'))
+// kind switching
+const switched = computeNextEnv(server, { kind: 'web', businessUrl: 'https://b', adminUrl: 'https://a', adminWebPassword: 'A' }, NOW)
+assert.equal(switched.kind, 'web'); assert.equal(switched.host, undefined); assert.equal(switched.access, undefined); assert.equal(switched.businessUrl, 'https://b')
+const switchedBack = computeNextEnv(switched, { kind: 'server', host: 'h1' }, NOW)
+assert.equal(switchedBack.kind, 'server'); assert.equal(switchedBack.businessUrl, undefined); assert.equal(switchedBack.adminWebPassword, undefined)
+console.log('✓ computeNextEnv server kind')
+
+// normalizeHost
+assert.deepEqual(normalizeHost('192.168.1.10'), { host: '192.168.1.10' })
+assert.deepEqual(normalizeHost(' dns.example.com:53 '), { host: 'dns.example.com', port: 53 })
+assert.deepEqual(normalizeHost('[fe80::1]:22'), { host: '[fe80::1]', port: 22 })
+assert.throws(() => normalizeHost('https://1.2.3.4'), code('env/invalid-host'))
+assert.throws(() => normalizeHost('1.2.3.4:0'), code('env/invalid-port'))
+assert.throws(() => normalizeHost('host:notaport'), code('env/invalid-host'))
+console.log('✓ normalizeHost')
 
 // computeNextEnv — update keeps omitted, clears on '', records version history
 const env = base()
@@ -104,13 +143,19 @@ assert.deepEqual(
   { 'web.admin': 'A', 'web.business': '', 'web.tenant': 'T', 'backend.tenant': '', 'backend.admin': 'B' },
 )
 assert.deepEqual(computeSecretsPatch(env, { tenantWebPassword: 'T', tenantBackendPassword: 'T2' }, env), {}, 'tenant patches dropped when tenant plane is absent')
+assert.deepEqual(computeSecretsPatch(server, { serverPassword: 'S' }, server), { 'server.password': 'S' })
+assert.deepEqual(computeSecretsPatch(server, { adminWebPassword: 'x', serverPassword: 'S' }, server), { 'server.password': 'S' }, 'web passwords ignored for server kind')
+assert.deepEqual(computeSecretsPatch(server, { adminWebPassword: 'A' }, switched), { 'web.admin': 'A', 'server.password': '' }, 'server → web clears server password')
+assert.deepEqual(computeSecretsPatch(env, { serverPassword: 'S' }, switchedBack), { 'server.password': 'S', 'web.admin': '', 'web.business': '', 'web.tenant': '', 'backend.admin': '', 'backend.business': '', 'backend.tenant': '' }, 'web → server clears all plane passwords')
+assert.throws(() => computeSecretsPatch(server, { kind: 'web' }, switched), code('env/admin-password-required'), 'server → web requires admin web password')
+assert.deepEqual(computeSecretsPatch(null, { serverPassword: '' }, server), { 'server.password': '' }, 'server password optional on create')
 console.log('✓ computeSecretsPatch')
 
 // normalizeSecrets — legacy mapping
-assert.deepEqual(normalizeSecrets({ loginPassword: 'l', adminPassword: 'a' }), { web: { admin: 'a', business: 'l' }, backend: {} })
-assert.deepEqual(normalizeSecrets({ web: { admin: 'a', business: ' b ', tenant: '' }, backend: { admin: 'ba' }, loginPassword: 'ignored' }), { web: { admin: 'a', business: 'b' }, backend: { admin: 'ba' } })
-assert.deepEqual(normalizeSecrets(undefined), { web: {}, backend: {} })
-assert.deepEqual(normalizeSecrets('garbage'), { web: {}, backend: {} })
+assert.deepEqual(normalizeSecrets({ loginPassword: 'l', adminPassword: 'a' }), { web: { admin: 'a', business: 'l' }, backend: {}, server: {} })
+assert.deepEqual(normalizeSecrets({ web: { admin: 'a', business: ' b ', tenant: '' }, backend: { admin: 'ba' }, server: { password: ' sp ' }, loginPassword: 'ignored' }), { web: { admin: 'a', business: 'b' }, backend: { admin: 'ba' }, server: { password: 'sp' } })
+assert.deepEqual(normalizeSecrets(undefined), { web: {}, backend: {}, server: {} })
+assert.deepEqual(normalizeSecrets('garbage'), { web: {}, backend: {}, server: {} })
 console.log('✓ normalizeSecrets')
 
 // resolveAccounts / viewOf — defaults, inheritance and sources
@@ -140,13 +185,39 @@ assert.equal(legacyView.planes.business.web.username, 'devuser'); assert.equal(l
 assert.deepEqual(resolveAccounts(legacy, {}, undefined, undefined).admin.web.username, 'root', 'legacy adminUsername applies to admin plane; settings optional')
 console.log('✓ resolveAccounts / viewOf / accountsOf')
 
+// server kind — resolveServerAccount / viewOf / accountsOf / serverLoginCommand
+const serverView = viewOf(server, { server: { password: 'spw' } }, DEFAULT_SETTINGS, {})
+assert.equal(serverView.kind, 'server'); assert.equal(serverView.kindLabel, '服务器'); assert.equal(serverView.planes, undefined); assert.equal(serverView.missingAdminPassword, undefined)
+assert.deepEqual(serverView.server, {
+  host: '192.168.1.53', access: 'ssh', accessLabel: 'SSH', service: 'DNS / DHCP',
+  account: { username: 'root', usernameSource: 'default', hasPassword: true, passwordSource: 'custom' },
+})
+assert.equal(JSON.stringify(serverView).includes('spw'), false, 'no plaintext without reveal')
+const serverRevealed = viewOf(server, { server: { password: 'spw' } }, DEFAULT_SETTINGS, {}, true)
+assert.deepEqual(accountsOf(serverRevealed), { server: { username: 'root', password: 'spw', source: 'custom' } })
+const serverDefaults = viewOf({ ...server, serverUsername: 'ops' }, {}, { serverUsername: 'ansible' }, { serverPassword: 'dp' }, true)
+assert.deepEqual(serverDefaults.server.account, { username: 'ops', usernameSource: 'custom', hasPassword: true, passwordSource: 'config', password: 'dp' })
+assert.deepEqual(resolveServerAccount(server, {}, { serverUsername: 'ansible' }, {}).username, 'ansible')
+assert.deepEqual(resolveServerAccount(server, {}, undefined, undefined), { username: 'root', usernameSource: 'default', hasPassword: false, passwordSource: 'none' }, 'settings/defaults optional; server password does not inherit admin web password')
+assert.deepEqual(serverLoginCommand(serverView), 'ssh root@192.168.1.53')
+assert.deepEqual(serverLoginCommand(viewOf(server2, {})), 'mstsc /v:dns.example.com:3390')
+assert.equal(serverLoginCommand(viewOf(server3, {})), 'https://10.0.0.5:8443/')
+assert.equal(serverLoginCommand(viewOf({ ...server, port: 2222, access: 'other' }, {})), '')
+assert.equal(serverLoginCommand(viewOf({ ...server, port: 22 }, {})), 'ssh root@192.168.1.53', 'default port omitted')
+assert.deepEqual(normalizeHost('1.2.3.4:22'), { host: '1.2.3.4', port: 22 })
+assert.throws(() => normalizeHost('host:notaport'), code('env/invalid-host'))
+assert.deepEqual(Object.keys(SERVER_ACCESS_LABELS), ['ssh', 'rdp', 'web', 'other'])
+assert.deepEqual(ENV_KINDS, ['web', 'server'])
+console.log('✓ server kind view / accounts / login command')
+
 // schema strictness: unknown keys rejected; domain shape
 assert.throws(() => envSchema.parse({ ...env, bogus: 1 }))
 assert.throws(() => settingsSchema.parse({ webUsername: '', backendUsername: 'x' }))
 assert.equal(API_PREFIX, '/api/env-manager')
 assert.equal(envDomain.name, 'envmanager')
-assert.equal(envDomain.version, 2)
-assert.deepEqual(envDomain.compatibleVersions, [1])
+assert.equal(envDomain.version, 3)
+assert.deepEqual(envDomain.compatibleVersions, [1, 2])
+assert.deepEqual(Object.keys(DEFAULT_SETTINGS), ['webUsername', 'backendUsername', 'serverUsername'])
 assert.ok(envDomain.tables.envs.valueSchema && envDomain.tables.settings.valueSchema)
 console.log('✓ schema/domain')
 

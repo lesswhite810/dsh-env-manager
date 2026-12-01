@@ -44,10 +44,13 @@
   // ---- 与 Host (index.js) 相同语义的迷你实现：默认账号 + 继承规则 ----
   const at = '2026-11-28T09:12:00.000Z';
   const LABEL = { business: '业务面', admin: '管理面', tenant: '租户面' };
-  const BUILTIN = { webUsername: 'admin', backendUsername: 'sopuser' };
-  const SETTINGS = { webUsername: 'admin', backendUsername: 'sopuser' };
+  const BUILTIN = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' };
+  const SETTINGS = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' };
   const DEFAULTS = { backendPassword: 'Sop-db!2026' };
+  const ACCESS_LABEL = { ssh: 'SSH', rdp: '远程桌面', web: 'Web 控制台', other: '其他' };
   const META = [
+    { id: 'dns', name: 'DNS 服务器（机房 A）', kind: 'server', version: 'v9.18', tags: ['基础设施', '机房A'], note: '主备两台，备机 192.168.1.54；变更需同步网络组。', versionHistory: [{ version: 'v9.16', note: '安全补丁', at }], createdAt: at, updatedAt: at },
+    { id: 'jump', name: '跳板机', kind: 'server', version: '', tags: [], note: '', versionHistory: [], createdAt: at, updatedAt: at },
     { id: 'dev', name: '开发环境', version: 'v1.1.0', tags: ['dev', '内部'], note: '每周三晚自动重建数据库，重建期间不可用。',
       versionHistory: [{ version: 'v1.0.2', note: '升级到 1.1 分支', at }, { version: 'v1.0.0', note: '', at }], createdAt: at, updatedAt: at },
     { id: 'test', name: '测试环境', version: 'v1.0.3', tags: ['test'], note: '', versionHistory: [], createdAt: at, updatedAt: at },
@@ -66,8 +69,15 @@
     prod: { business: 'https://app.example-corporation.internal/portal/', admin: 'https://admin.example-corporation.internal/', tenant: 'https://tenant.example-corporation.internal/' },
     demo: { business: 'https://demo.some-really-long-domain-name-for-overflow-testing.example-corporation.internal/portal/entry?from=env-manager' },
   };
+  // 服务器类型：只需主机地址；access 决定「登录命令」格式
+  const SERVERS = {
+    dns: { host: '192.168.1.53', access: 'ssh', service: 'DNS / DHCP' },
+    jump: { host: '10.0.0.1', port: 3390, access: 'rdp', service: '跳板机', consoleUrl: 'https://jump.example.com/' },
+  };
   // 自定义值（相当于 credentials + 记录里的自定义用户名）；缺省即走默认 / 继承
   const RAW = {
+    dns: { server: { password: 'R00t-dns' } },
+    jump: { server: { username: 'administrator' } },
     dev: { web: { admin: { password: 'Adm!n-dev' }, business: { username: 'devops' } }, backend: { admin: { password: 'Db-dev#1' } } },
     test: { web: { admin: { password: 'Adm!n-test' } } },
     uat: { web: { admin: { password: 'Adm!n-uat', username: 'administrator' }, tenant: { password: 'T-uat-2026' } }, backend: { business: { username: 'svc_uat' } } },
@@ -76,6 +86,17 @@
   };
   const rawOf = (id, kind, plane) => (RAW[id] && RAW[id][kind] && RAW[id][kind][plane]) || {};
   function resolve(id) {
+    if (SERVERS[id]) {
+      const s = SERVERS[id]; const own = (RAW[id] && RAW[id].server) || {};
+      const username = own.username || SETTINGS.serverUsername || BUILTIN.serverUsername;
+      const password = own.password || DEFAULTS.serverPassword || '';
+      const source = own.password ? 'custom' : (DEFAULTS.serverPassword ? 'config' : 'none');
+      return {
+        server: { host: s.host, port: s.port, access: s.access, accessLabel: ACCESS_LABEL[s.access], consoleUrl: s.consoleUrl, service: s.service,
+          account: { username, usernameSource: own.username ? 'custom' : 'default', hasPassword: !!password, passwordSource: source } },
+        accounts: { server: { username, password, source } },
+      };
+    }
     const urls = URLS[id] || {};
     const adminWebPw = rawOf(id, 'web', 'admin').password || '';
     const planes = {}; const accounts = { web: {}, backend: {} };
@@ -97,25 +118,51 @@
     }
     return { planes, accounts, missingAdminPassword: !adminWebPw };
   }
-  const envView = (meta) => Object.assign({}, meta, { planes: resolve(meta.id).planes, missingAdminPassword: resolve(meta.id).missingAdminPassword });
-  const viewSettings = () => ({ webUsername: SETTINGS.webUsername, backendUsername: SETTINGS.backendUsername, hasDefaultBackendPassword: !!DEFAULTS.backendPassword });
+  const envView = (meta) => {
+    const r = resolve(meta.id);
+    return r.server ? Object.assign({}, meta, { kind: 'server', kindLabel: '服务器', server: r.server }) : Object.assign({}, meta, { kind: 'web', kindLabel: '应用/系统', planes: r.planes, missingAdminPassword: r.missingAdminPassword });
+  };
+  const viewSettings = () => ({ webUsername: SETTINGS.webUsername, backendUsername: SETTINGS.backendUsername, serverUsername: SETTINGS.serverUsername, hasDefaultBackendPassword: !!DEFAULTS.backendPassword, hasDefaultServerPassword: !!DEFAULTS.serverPassword });
   const ENVS = () => META.map(envView);
   const findMeta = (id) => META.find((e) => e.id === id);
 
   function applyInput(existing, input) {
     const id = input.id;
     const isNew = !existing;
-    if (isNew) {
-      if (!input.adminWebPassword) return { error: [400, { ok: false, code: 'env/admin-password-required', error: '管理面 Web 密码必填' }] };
-      RAW[id] = { web: {}, backend: {} }; URLS[id] = {};
+    const kind = input.kind || (existing && existing.kind) || 'web';
+    const wasServer = !!(existing && existing.kind === 'server');
+    if (kind === 'server') {
+      if (!input.host) return { error: [400, { ok: false, code: 'env/missing-field', error: '服务器类型的环境必须提供 host（主机地址）' }] };
+      const s = SERVERS[id] || { host: input.host };
+      const inline = /^([^:]+):(\d+)$/.exec(String(input.host || '').trim());
+      s.host = inline ? inline[1] : input.host;
+      if (input.port !== undefined) { if (input.port) s.port = input.port; else delete s.port; }
+      else if (inline) s.port = Number(inline[2]);
+      if (input.access !== undefined && input.access) s.access = input.access;
+      if (input.consoleUrl !== undefined) { if (input.consoleUrl) s.consoleUrl = input.consoleUrl; else delete s.consoleUrl; }
+      if (input.service !== undefined) { if (input.service) s.service = input.service; else delete s.service; }
+      SERVERS[id] = s;
+      RAW[id] = { server: RAW[id] && RAW[id].server ? RAW[id].server : {} };
+      if (input.serverUsername !== undefined) { if (input.serverUsername) RAW[id].server.username = input.serverUsername; else delete RAW[id].server.username; }
+      if (input.serverPassword) RAW[id].server.password = input.serverPassword;
+      else if (input.serverPassword === '' && !isNew) delete RAW[id].server.password;
+      delete URLS[id];
+    } else {
+      if (isNew && !input.adminWebPassword) return { error: [400, { ok: false, code: 'env/admin-password-required', error: '管理面 Web 密码必填' }] };
+      if (wasServer && !input.adminWebPassword) return { error: [400, { ok: false, code: 'env/admin-password-required', error: '切换为应用/系统类型时必须提供 adminWebPassword' }] };
+      if (isNew) RAW[id] = { web: {}, backend: {} };
+      URLS[id] = URLS[id] || {};
+      delete SERVERS[id];
+      RAW[id] = { web: RAW[id].web || {}, backend: RAW[id].backend || {} };
+      if (wasServer) RAW[id] = { web: { admin: { password: input.adminWebPassword } }, backend: {} };
     }
-    const urls = URLS[id];
-    for (const p of ['business', 'admin', 'tenant']) { const key = p + 'Url'; if (input[key] !== undefined) { if (input[key]) urls[p] = input[key]; else delete urls[p]; } }
-    if (!urls.business || !urls.admin) return { error: [400, { ok: false, code: 'env/missing-field', error: '环境必须同时提供业务面与管理面地址' }] };
-    for (const kind of ['Web', 'Backend']) {
-      const bucket = kind.toLowerCase();
+    const urls = URLS[id] || {};
+    for (const p of ['business', 'admin', 'tenant']) { const key = p + 'Url'; if (kind === 'web' && input[key] !== undefined) { if (input[key]) urls[p] = input[key]; else delete urls[p]; } }
+    if (kind === 'web' && (!urls.business || !urls.admin)) return { error: [400, { ok: false, code: 'env/missing-field', error: '环境必须同时提供业务面与管理面地址' }] };
+    if (kind === 'web') for (const k of ['Web', 'Backend']) {
+      const bucket = k.toLowerCase();
       for (const p of ['business', 'admin', 'tenant']) {
-        const u = input[p + kind + 'Username']; const pw = input[p + kind + 'Password'];
+        const u = input[p + k + 'Username']; const pw = input[p + k + 'Password'];
         if ((u === undefined && pw === undefined) || !urls[p]) continue;
         RAW[id][bucket][p] = RAW[id][bucket][p] || {};
         if (u !== undefined) { if (u) RAW[id][bucket][p].username = u; else delete RAW[id][bucket][p].username; }
@@ -123,10 +170,10 @@
         else if (pw === '' && !isNew) delete RAW[id][bucket][p].password;
       }
     }
-    if (!urls.tenant) { delete RAW[id].web.tenant; delete RAW[id].backend.tenant; }
+    if (kind === 'web' && !urls.tenant) { delete RAW[id].web.tenant; delete RAW[id].backend.tenant; }
     const tags = Array.isArray(input.tags) ? input.tags : String(input.tags || '').split(',').map((s) => s.trim()).filter(Boolean);
     const base = existing || { id, createdAt: at, versionHistory: [] };
-    const next = Object.assign({}, base, { id, name: input.name, version: input.version, note: input.note || '', tags, updatedAt: new Date().toISOString().slice(0, 19) + '.000Z' });
+    const next = Object.assign({}, base, { id, kind, name: input.name, version: input.version, note: input.note || '', tags, updatedAt: new Date().toISOString().slice(0, 19) + '.000Z' });
     if (existing && input.version !== existing.version) {
       if (!input.changeNote) return { error: [400, { ok: false, code: 'env/version-note-required', error: '版本号变化时必须填写版本变更说明' }] };
       next.versionHistory = [{ version: existing.version, note: input.changeNote, at }].concat(existing.versionHistory || []);
@@ -152,6 +199,8 @@
         if (input.webUsername !== undefined) SETTINGS.webUsername = input.webUsername || BUILTIN.webUsername;
         if (input.backendUsername !== undefined) SETTINGS.backendUsername = input.backendUsername || BUILTIN.backendUsername;
         if (input.backendPassword !== undefined) { if (input.backendPassword) DEFAULTS.backendPassword = input.backendPassword; else delete DEFAULTS.backendPassword; }
+        if (input.serverUsername !== undefined) SETTINGS.serverUsername = input.serverUsername || BUILTIN.serverUsername;
+        if (input.serverPassword !== undefined) { if (input.serverPassword) DEFAULTS.serverPassword = input.serverPassword; else delete DEFAULTS.serverPassword; }
       }
       return reply(200, { settings: viewSettings() });
     }
@@ -202,22 +251,24 @@
     get() { return undefined; },
   });
   const ctx = makeCtx();
-  const settings = window.__preview.envs().length ? { webUsername: 'admin', backendUsername: 'sopuser', hasDefaultBackendPassword: true } : {};
-  const env = ENVS().find((e) => e.id === paramId) || ENVS()[0];
+  const settings = window.__preview.envs().length ? { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: true, hasDefaultServerPassword: false } : {};
+  const byId = (id) => ENVS().find((e) => e.id === id) || ENVS()[0];
+  const env = byId(paramId);
   const noop = () => {};
   const open = (url) => I.jump(ctx, url, false);
   const openExt = (url) => I.jump(ctx, url, true);
   const rootEl = document.getElementById('root');
   let tree = null;
   const page = (child, extra) => h('div', { className: 'harness-shell' }, h('div', { className: 'dem-page' }, h('div', Object.assign({ className: 'dem-page-inner' }, extra || {}), child)));
+  const cardProps = (e) => ({ env: e, onOpen: open, onOpenInApp: open, onOpenDetail: noop, onEdit: noop, onDeleted: noop });
   switch (view) {
     case 'page': case 'empty': case 'error': tree = h(EnvPageWrap, { ctx }); break;
-    case 'detail': tree = page(h(I.EnvDetail, { env, onBack: noop, onEdit: noop, onDeleted: noop, onOpen: open, onOpenInApp: open })); break;
+    case 'detail': tree = page(h(I.EnvDetail, Object.assign({ env, onBack: noop, onEdit: noop, onDeleted: noop }, { onOpen: open, onOpenInApp: open }))); break;
     case 'edit': tree = page(h(I.EnvForm, { initial: env, settings, onSaved: noop, onCancel: noop })); break;
     case 'new': tree = page(h(I.EnvForm, { settings, onSaved: noop, onCancel: noop })); break;
     case 'panel': tree = h('div', { className: 'harness-side' }, h(I.EnvPanel, { ctx })); break;
-    case 'card': tree = page(h('div', { className: 'dem-grid' }, h(I.EnvCard, { env: ENVS()[2], onOpen: open, onOpenInApp: open, onOpenDetail: noop, onEdit: noop, onDeleted: noop }), h(I.EnvCard, { env: ENVS()[4], onOpen: open, onOpenInApp: open, onOpenDetail: noop, onEdit: noop, onDeleted: noop }))); break;
-    case 'card-compact': tree = h('div', { className: 'harness-side' }, h('div', { className: 'dem-panel' }, h(I.EnvCard, { env: ENVS()[2], compact: true, onOpen: open, onOpenInApp: open, onOpenDetail: noop, onEdit: noop, onDeleted: noop }))); break;
+    case 'card': tree = page(h('div', { className: 'dem-grid' }, h(I.EnvCard, cardProps(byId('uat'))), h(I.EnvCard, cardProps(byId('demo'))), h(I.EnvCard, cardProps(byId('dns'))))); break;
+    case 'card-compact': tree = h('div', { className: 'harness-side' }, h('div', { className: 'dem-panel' }, h(I.EnvCard, Object.assign({ compact: true }, cardProps(byId('jump')))))); break;
     case 'settings': tree = page(h('div', { style: { minHeight: '100vh' } }, h(I.SettingsDialog, { settings, onClose: noop, onSaved: noop }))); break;
     case 'header': tree = page(h('div', { className: 'dem-row', style: { gap: 12, alignItems: 'center' } }, h(I.OpenButton, { ctx }), h(I.PanelIcon, { size: 16 }), h(I.PanelIcon, { size: 18 }))); break;
     default: tree = h('div', null, 'unknown view');

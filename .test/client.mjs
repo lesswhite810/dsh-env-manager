@@ -39,7 +39,7 @@ globalThis.document = {
 }
 
 // ---- fixtures: Host viewOf() / accountsOf() shapes
-const SETTINGS = { webUsername: 'admin', backendUsername: 'sopuser', hasDefaultBackendPassword: true }
+const SETTINGS = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: true, hasDefaultServerPassword: false }
 const ENV = {
   id: 'dev', name: '开发环境', version: 'v1.1.0',
   planes: {
@@ -57,6 +57,15 @@ const TENANT = { url: 'https://tenant.dev.example.com/', label: '租户面',
   web: { username: 'admin', usernameSource: 'default', hasPassword: true, passwordSource: 'admin' },
   backend: { username: 'sopuser', usernameSource: 'default', hasPassword: false, passwordSource: 'none' } }
 const withTenant = { ...ENV, planes: { ...ENV.planes, tenant: TENANT } }
+// 服务器类型（如 DNS / 跳板机）：只有主机 + 一个系统账号
+const SERVER = {
+  id: 'dns', name: 'DNS 服务器', kind: 'server', kindLabel: '服务器', version: 'v1.0.0',
+  server: { host: '192.168.1.53', access: 'ssh', accessLabel: 'SSH', service: 'DNS / DHCP',
+    account: { username: 'root', usernameSource: 'default', hasPassword: true, passwordSource: 'custom' } },
+  tags: ['基础设施'], versionHistory: [], createdAt: '2026-12-01T07:00:00.000Z', updatedAt: '2026-12-01T08:00:00.000Z',
+}
+const RDP = { ...SERVER, id: 'jump', name: '跳板机', server: { host: '10.0.0.1', port: 3390, access: 'rdp', accessLabel: '远程桌面', consoleUrl: 'https://jump.example.com/', account: { username: 'administrator', usernameSource: 'custom', hasPassword: false, passwordSource: 'none' } } }
+const SERVER_ACCOUNTS = { server: { server: { username: 'root', password: 'rootpw', source: 'custom' } } }
 const ACCOUNTS = {
   web: { business: { username: 'devuser', password: 'adminpw', source: 'admin' }, admin: { username: 'admin', password: 'adminpw', source: 'custom' }, tenant: { username: 'admin', password: 'adminpw', source: 'admin' } },
   backend: { business: { username: 'sopuser', password: 'be-default', source: 'config' }, admin: { username: 'sopuser', password: 'be-default', source: 'config' } },
@@ -67,7 +76,7 @@ globalThis.fetch = async (url, init = {}) => {
   const ok = (result) => ({ ok: true, status: 200, json: async () => ({ ok: true, ...result }) })
   const method = init.method || 'GET'
   if (url.endsWith('/envs') && method === 'GET') return ok({ envs: [ENV], settings: SETTINGS })
-  if (url.endsWith('/secrets')) return ok({ accounts: ACCOUNTS })
+  if (url.endsWith('/secrets')) return ok({ accounts: url.includes('/dns/') ? SERVER_ACCOUNTS : ACCOUNTS })
   if (url.endsWith('/settings')) return ok({ settings: { ...SETTINGS, ...(method === 'POST' ? JSON.parse(init.body) : {}) } })
   if (url.endsWith('/envs') && method === 'POST') { const body = JSON.parse(init.body); return ok({ env: { ...ENV, ...body }, created: body.id !== 'dev' }) }
   if (method === 'DELETE') return ok({ id: 'dev' })
@@ -79,7 +88,8 @@ assert.ok(loadArg, 'ModuleLoader.load called')
 assert.equal(loadArg.id, '@local/dsh-env-manager')
 const mod = loadArg.factory((name) => depsRequire(name))
 assert.deepEqual(mod.inject, ['slots', 'layout'])
-const { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, SettingsDialog, Stats, buildInput, formFromEnv, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, formatTime, matches, CSS, DEFAULT_SETTINGS } = mod.__internals
+const { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, SettingsDialog, Stats, buildInput, formFromEnv, serverLoginCommand, isServer, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, formatTime, matches, CSS, DEFAULT_SETTINGS } = mod.__internals
+assert.equal(DEFAULT_SETTINGS.serverUsername, 'root')
 
 // ---- theme: every --dsw-* token referenced must exist in the real DSH theme CSS (or have a fallback)
 // design-platform.css is extracted from the DSH installation (see .test/deps/README.md) and is not committed;
@@ -150,6 +160,7 @@ const mainProps = main.inject()
 assert.equal(mainProps.ctx, ctx)
 const pageHtml = renderToString(h(main.Component, mainProps))
 assert.match(pageHtml, /环境管理/); assert.match(pageHtml, /正在加载/); assert.match(pageHtml, /dem-page-inner/); assert.match(pageHtml, /新建环境/); assert.match(pageHtml, /默认账号/)
+assert.match(pageHtml, /服务器 root/, 'page header shows default server username')
 assert.equal(fetchCalls.length, 0, 'SSR must not fetch')
 console.log('✓ EnvPage initial render')
 
@@ -229,7 +240,11 @@ assert.match(newForm, /placeholder="留空则同管理面"/, 'business web passw
 assert.equal(count(newForm, /placeholder="留空则同管理面 Web 密码"/g), 2, 'backend password placeholders')
 assert.equal(count(newForm, /placeholder="admin"/g), 2); assert.equal(count(newForm, /placeholder="sopuser"/g), 2)
 assert.match(newForm, /required=""/); assert.equal(count(newForm, /required=""/g), 5, 'id, name, admin url, business url, admin web password')
-assert.match(newForm, /后台管理系统的登录地址/); assert.match(newForm, /用户端 \/ 门户的登录地址/)
+assert.doesNotMatch(newText, /登录地址/, 'no explanatory address hints')
+// 环境类型切换控件
+assert.match(newForm, /环境类型/); assert.match(newForm, /dem-seg/); assert.equal(count(newForm, /role="radio"/g), 2, '应用/系统 + 服务器')
+assert.match(newForm, /aria-checked="true" class="dem-seg-on">应用\/系统</); assert.match(newForm, /服务器/)
+assert.doesNotMatch(newForm, /主机地址/, 'server fields hidden by default')
 const editForm = renderToString(h(EnvForm, { initial: ENV, settings: SETTINGS, onSaved: noop, onCancel: noop }))
 const editText = text(editForm)
 assert.match(editForm, /编辑环境/); assert.match(editForm, /disabled=""/, 'id disabled on edit')
@@ -247,6 +262,56 @@ assert.doesNotMatch(text(tenantForm), /商户端/, 'tenant url explanatory hint 
 const customForm = renderToString(h(EnvForm, { settings: { ...SETTINGS, webUsername: 'ops', backendUsername: 'svc' }, onSaved: noop, onCancel: noop }))
 assert.equal(count(customForm, /placeholder="ops"/g), 2); assert.equal(count(customForm, /placeholder="svc"/g), 2, 'configured defaults used as placeholders')
 console.log('✓ EnvForm render (new/edit/legacy/tenant)')
+
+// ---- 服务器类型：卡片 / 详情 / 表单 / 数据语义 / 登录命令
+assert.equal(isServer(SERVER), true); assert.equal(isServer(ENV), false); assert.equal(isServer({}), false)
+const serverCard = renderToString(h(EnvCard, { env: SERVER, ...cardProps }))
+assert.match(serverCard, /dem-server-row/); assert.match(serverCard, /dem-badge-kind[^>]*>服务器/); assert.match(serverCard, /192\.168\.1\.53/)
+assert.match(text(serverCard), /登录方式 <b>SSH<\/b>/); assert.match(text(serverCard), /服务 <b[^>]*>DNS \/ DHCP</); assert.match(text(serverCard), /系统账号 <b>root<\/b>/)
+assert.match(serverCard, /title="复制登录命令：ssh root@192\.168\.1\.53"/); assert.match(serverCard, /title="复制主机地址"/)
+assert.doesNotMatch(serverCard, /未配置|管理面|业务面|租户面/, 'no planes for servers'); assert.doesNotMatch(serverCard, /rootpw/)
+const rdpCard = renderToString(h(EnvCard, { env: RDP, ...cardProps }))
+assert.match(rdpCard, /10\.0\.0\.1:3390/); assert.match(rdpCard, /title="复制登录命令：mstsc \/v:10\.0\.0\.1:3390"/); assert.match(rdpCard, /jump\.example\.com/)
+assert.match(text(rdpCard), /系统账号 <b>administrator<\/b>/); assert.match(text(rdpCard), /无密码/)
+const serverDetail = renderToString(h(EnvDetail, { env: SERVER, onBack: noop, onEdit: noop, onDeleted: noop, onOpen: noop, onOpenInApp: noop }))
+assert.match(serverDetail, /主机/); assert.match(serverDetail, /192\.168\.1\.53/); assert.match(serverDetail, /SSH/); assert.match(serverDetail, /DNS \/ DHCP/)
+assert.match(serverDetail, /登录命令/); assert.match(serverDetail, /<code>ssh root@192\.168\.1\.53<\/code>/); assert.match(serverDetail, /dem-cmd/)
+assert.match(serverDetail, /系统账号/); assert.match(serverDetail, /root/); assert.match(serverDetail, /••••••••/)
+assert.doesNotMatch(serverDetail, /访问地址与账号|管理面|业务面|租户面|rootpw/)
+assert.doesNotMatch(serverDetail, /Web 控制台/, 'no console row without consoleUrl')
+const rdpDetail = renderToString(h(EnvDetail, { env: RDP, onBack: noop, onEdit: noop, onDeleted: noop, onOpen: noop, onOpenInApp: noop }))
+assert.match(rdpDetail, /Web 控制台/); assert.match(rdpDetail, /jump\.example\.com/); assert.match(rdpDetail, /打开控制台/); assert.match(rdpDetail, /<code>mstsc \/v:10\.0\.0\.1:3390<\/code>/)
+assert.match(rdpDetail, /未设置/, 'no password → 未设置')
+const serverForm = renderToString(h(EnvForm, { initial: SERVER, settings: SETTINGS, onSaved: noop, onCancel: noop }))
+const serverFormText = text(serverForm)
+assert.match(serverForm, /编辑环境/); assert.match(serverForm, /aria-checked="true" class="dem-seg-on">服务器/)
+for (const label of ['主机地址', '端口', '登录方式', 'Web 控制台地址', '服务说明', '系统账号', '密码']) assert.match(serverFormText, new RegExp(label), 'server field: ' + label)
+assert.doesNotMatch(serverForm, /dem-field-label">(管理面|业务面|租户面|Web 账号|后端账号)/, 'plane fields hidden for servers')
+assert.equal(count(serverForm, /<option/g), 4, 'SSH / 远程桌面 / Web 控制台 / 其他')
+assert.match(serverForm, /value="192\.168\.1\.53"/); assert.equal(count(serverForm, /value="root"/g), 0, 'default server username not prefilled')
+assert.match(serverFormText, /清除自设密码，恢复默认/)
+const serverNew = renderToString(h(EnvForm, { settings: SETTINGS, onSaved: noop, onCancel: noop }))
+assert.doesNotMatch(serverNew, /主机地址/, 'new form starts in 应用/系统 mode')
+const sForm = formFromEnv(SERVER, SETTINGS)
+assert.equal(sForm.kind, 'server'); assert.equal(sForm.host, '192.168.1.53'); assert.equal(sForm.port, ''); assert.equal(sForm.access, 'ssh'); assert.equal(sForm.serverUsername, '')
+assert.equal(sForm.businessUrl, '', 'no plane urls for servers')
+const sEdited = buildInput(sForm, false)
+assert.equal(sEdited.kind, 'server'); assert.equal(sEdited.host, '192.168.1.53'); assert.equal(sEdited.access, 'ssh'); assert.equal(sEdited.serverUsername, '', 'empty = default root')
+assert.equal('serverPassword' in sEdited, false, 'untouched password not sent'); assert.equal(sEdited.changeNote, '')
+assert.equal(sEdited.port, '', 'empty port on edit = clear (no port)'); assert.equal(sEdited.consoleUrl, '', 'empty console url on edit = clear')
+const sCleared = buildInput({ ...sForm, port: '', clear: { serverPassword: true } }, false)
+assert.equal(sCleared.port, '', 'empty port on edit = clear'); assert.equal(sCleared.serverPassword, '', 'clear flag resets server password')
+const sCreated = buildInput({ id: 'DNS-01', name: 'DNS', version: '', changeNote: '', kind: 'server', host: ' dns.internal.example.com:5322 ', port: '', access: 'web', consoleUrl: 'https://dns.example.com/', serverUsername: '', serverPassword: 'pw', service: ' DNS ', note: '', tags: '', clear: {} }, true)
+assert.equal(sCreated.id, 'dns-01'); assert.equal(sCreated.kind, 'server'); assert.equal(sCreated.host, 'dns.internal.example.com:5322'); assert.equal(sCreated.port, undefined)
+assert.equal(sCreated.access, 'web'); assert.equal(sCreated.consoleUrl, 'https://dns.example.com/'); assert.equal(sCreated.serverPassword, 'pw'); assert.equal(sCreated.service, 'DNS'); assert.equal('changeNote' in sCreated, false)
+const sPort = buildInput({ ...sForm, port: '2222' }, false)
+assert.equal(sPort.port, 2222, 'port sent as number')
+assert.equal(serverLoginCommand(SERVER), 'ssh root@192.168.1.53'); assert.equal(serverLoginCommand({ server: { host: '[fe80::1]', port: 2222, access: 'ssh', account: { username: 'ops' } } }), 'ssh ops@fe80::1 -p 2222')
+assert.equal(serverLoginCommand(RDP), 'mstsc /v:10.0.0.1:3390'); assert.equal(serverLoginCommand({ server: { host: 'h', port: 3389, access: 'rdp' } }), 'mstsc /v:h')
+assert.equal(serverLoginCommand({ server: { host: 'h', access: 'web', consoleUrl: 'https://c.example.com/' } }), 'https://c.example.com/')
+assert.equal(serverLoginCommand({ server: { host: 'h', access: 'other' } }), '')
+assert.equal(matches(SERVER, '192.168.1.53'), true); assert.equal(matches(SERVER, 'dns dhcp'), true); assert.equal(matches(SERVER, '服务器'), true); assert.equal(matches(SERVER, '业务面'), false)
+console.log('✓ server kind (card / detail / form / buildInput / login command)')
 
 // ---- 表单数据语义
 const fresh = { ...formFromEnv(ENV, SETTINGS) }
@@ -268,15 +333,22 @@ console.log('✓ formFromEnv / buildInput semantics')
 const settingsHtml = renderToString(h(SettingsDialog, { settings: SETTINGS, onClose: noop, onSaved: noop }))
 assert.match(settingsHtml, /role="dialog"/); assert.match(settingsHtml, /默认账号/); assert.match(settingsHtml, /默认 Web 账号/); assert.match(settingsHtml, /默认后端账号/); assert.match(settingsHtml, /默认后端密码/)
 assert.match(settingsHtml, /留空恢复 admin/); assert.match(settingsHtml, /留空恢复 sopuser/); assert.match(settingsHtml, /已设置；留空保持不变/); assert.match(settingsHtml, /清除默认后端密码/)
-assert.match(settingsHtml, /value="admin"/); assert.match(settingsHtml, /value="sopuser"/)
+assert.match(settingsHtml, /value="admin"/); assert.match(settingsHtml, /value="sopuser"/); assert.match(settingsHtml, /value="root"/)
+assert.match(settingsHtml, /应用 \/ 系统/); assert.match(settingsHtml, /服务器/)
+assert.match(settingsHtml, /默认服务器账号/); assert.match(settingsHtml, /默认服务器密码/); assert.match(settingsHtml, /留空恢复 root/)
+assert.doesNotMatch(settingsHtml, /清除默认服务器密码/, 'clear checkbox only when a default server password exists')
 const settingsNoPw = renderToString(h(SettingsDialog, { settings: { ...SETTINGS, hasDefaultBackendPassword: false }, onClose: noop, onSaved: noop }))
 assert.doesNotMatch(settingsNoPw, /清除默认后端密码/); assert.match(settingsNoPw, /未设置；后端密码默认同管理面 Web 密码/)
+const settingsServerPw = renderToString(h(SettingsDialog, { settings: { ...SETTINGS, hasDefaultServerPassword: true }, onClose: noop, onSaved: noop }))
+assert.match(settingsServerPw, /清除默认服务器密码/); assert.match(settingsServerPw, /已设置；留空保持不变/)
 console.log('✓ SettingsDialog render')
 
 // ---- 统计 / 搜索
-const statsHtml = renderToString(h(Stats, { envs: [ENV, withTenant, legacy] }))
+const statsHtml = renderToString(h(Stats, { envs: [ENV, withTenant, legacy, SERVER] }))
 const statsText = text(statsHtml)
-assert.match(statsText, /环境总数/); assert.match(statsText, /含租户面/); assert.match(statsText, /自定义账号/); assert.match(statsText, /缺少管理面密码/)
+assert.match(statsText, /环境总数/); assert.match(statsText, /服务器/); assert.match(statsText, /含租户面/); assert.match(statsText, /缺少管理面密码/)
+assert.match(statsHtml, /dem-stat-num">4<\/div><div class="dem-stat-label">环境总数/); assert.match(statsHtml, /dem-stat-num">1<\/div><div class="dem-stat-label">服务器/)
+assert.doesNotMatch(statsText, /自定义账号/)
 assert.equal(count(statsHtml, /dem-stat-warn/g), 1, 'missing admin password counter is highlighted')
 assert.equal(matches(ENV, 'devuser'), true); assert.equal(matches(ENV, 'sopuser ADMIN'), true); assert.equal(matches(ENV, 'zzz'), false); assert.equal(matches(ENV, ''), true)
 console.log('✓ Stats / matches')
