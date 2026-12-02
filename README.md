@@ -98,6 +98,8 @@ extraTypes:
 
 `key` 需满足 `^[a-z][a-z0-9-]*$`，不能与内置类型重名。配置后对话工具与界面（类型下拉框）立即可用。
 
+> 插件不声明配置表单（本地目录链接安装的插件拿不到 DSH 自带的 schemastery 实例），`extraTypes` 请直接写在插件条目的 `config` 里（设置 → 插件 → 该插件的配置文件，或 profile 的 `cordis.patch.yml`）。
+
 ## 数据存储
 
 - 环境记录：DSH storage-domain 单元 `envmanager`（JSON 文件，桌面版位于 `<profile>/../storages/envmanager.json`），结构 `{ id, name, version, tags, note, components: [{ key, type, name?, url? | host?, port?, access?, consoleUrl?, service?, webUsername?, backendUsername?, serverUsername? }], history, createdAt, updatedAt }`。

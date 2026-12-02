@@ -2,46 +2,23 @@
  * 环境管理：一个环境 = 基本信息（名称 / 版本 / 标签 / 备注 / 版本历史）+ 若干「环境内容」组件。
  *   内置类型：管理面 admin、业务面 business、租户面 tenant（web 类：地址 + Web 登录账号 + 后端账号）、
  *            服务器 server（server 类：主机 / 端口 / 登录方式 / Web 控制台 / 服务说明 + 系统账号）。
- *   可通过插件配置 extraTypes 扩展类型（key / label / category = web | server）。
+ *   类型可在界面「类型管理」中增删改，并可配置每个类型的必填项（默认：管理面 / 业务面 / 租户面需地址、Web 账号、Web 密码；服务器需主机地址）。
+ *   也可通过插件配置 extraTypes（[{ key, label, category: web | server, required? }]）预置类型。
  *   每个环境可包含任意多个组件（同一类型也可多个）；新建环境时默认带一个「服务器」组件，可改为其他类型或继续添加。
- *   管理面 / 业务面不做必填校验：地址、账号、密码都可为空；只有填写了的内容才做格式校验（http(s) 地址、主机格式、端口范围）。
  * 账号规则：Web 账号默认 admin、后端账号默认 sopuser、服务器系统账号默认 root（均可在「默认账号」中修改）；
  *   Web 密码留空 = 同第一个设置了密码的管理面；后端密码留空 = 默认后端密码 → 管理面 Web 密码；服务器密码留空 = 默认服务器密码。
- * 密码保存在 DSH 凭据存储（credentials），列表 / 工具默认不返回明文。 */
+ *   密码类必填项按「解析后是否存在」判断（能继承 / 有默认即视为满足）。
+ * 密码保存在 DSH 凭据存储（credentials），列表 / 工具默认不返回明文。
+ * 插件不声明 schemastery 配置表单：本地目录链接安装的插件拿不到 DSH 自带的 schemastery 实例，
+ *   用外部副本生成的 Config 会让 Loader 在校验时崩溃；extraTypes 直接按原始配置读取（可在 cordis.patch.yml 的 config 中书写）。 */
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { credentialKey } from '@deepseek-ai/dsh-credentials'
 import { z } from 'zod'
-import { createRequire } from 'node:module'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 export const name = 'env-manager'
 export const inject = ['tools', 'storageDomain', 'credentials']
 export const API_PREFIX = '/api/env-manager'
-
-/** schemastery 只用于声明插件配置表单；DSH 的模块加载器不会为本地链接的插件解析它，因此按「本包依赖 → DSH profile 的 node_modules」顺序尽力加载，失败则不提供配置表单（内置类型照常可用）。 */
-async function loadSchemastery() {
-  try { return (await import('@deepseek-ai/schemastery')).default } catch {}
-  const bases = []
-  if (process.env.DSH_PROFILE_DIR) bases.push(join(process.env.DSH_PROFILE_DIR, 'package.json'))
-  if (process.env.DSH_INSTALL_DIR) bases.push(join(process.env.DSH_INSTALL_DIR, 'package.json'))
-  for (const base of bases) {
-    try { return (await import(pathToFileURL(createRequire(base).resolve('@deepseek-ai/schemastery')).href)).default } catch {}
-  }
-  return null
-}
-const Schema = await loadSchemastery()
-
-/** 插件配置：扩展环境内容类型 */
-export const Config = Schema ? Schema.object({
-  extraTypes: Schema.array(Schema.object({
-    key: Schema.string().description('类型标识：小写字母开头，仅含小写字母、数字、连字符，例如 bastion'),
-    label: Schema.string().description('显示名称，例如 堡垒机'),
-    category: Schema.string().description('类别：web = 地址 + Web 登录 / 后端账号；server = 主机 + 系统账号').default('web'),
-    required: Schema.dict(Schema.boolean()).description('必填项开关，例如 { url: true, webPassword: true }；可在插件「类型管理」中继续调整').default({}),
-  })).description('扩展的环境内容类型（内置：管理面 admin、业务面 business、租户面 tenant、服务器 server）').default([]),
-}) : undefined
 
 const CREDENTIAL_SCOPE = 'envmanager'
 const DEFAULTS_KEY = 'defaults'

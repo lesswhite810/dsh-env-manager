@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   slugifyId, compact, normalizeHost, computeComponents, migrateEnv, computeNextEnv, normalizeSecrets, computeNextSecrets,
   resolveAccounts, serverLoginCommand, viewOf, accountsOf, resolveTypes, normalizeRequired, assertRequiredPasswords,
-  envSchema, settingsSchema, typeSchema, EnvError, envDomain, API_PREFIX, DEFAULT_SETTINGS, BUILTIN_TYPES, DEFAULT_COMPONENT, Config,
+  envSchema, settingsSchema, typeSchema, EnvError, envDomain, API_PREFIX, DEFAULT_SETTINGS, BUILTIN_TYPES, DEFAULT_COMPONENT,
 } from '../index.js'
 
 const NOW = '2026-12-01T07:00:00.000Z'
@@ -331,7 +331,6 @@ assert.deepEqual(envDomain.compatibleVersions, [1, 2, 3, 4])
 assert.deepEqual(Object.keys(DEFAULT_SETTINGS), ['webUsername', 'backendUsername', 'serverUsername'])
 assert.deepEqual(DEFAULT_COMPONENT, { type: 'server' })
 assert.deepEqual(BUILTIN_TYPES.map((t) => t.label), ['管理面', '业务面', '租户面', '服务器'])
-assert.ok(Config && typeof Config === 'object', 'plugin Config (extraTypes) declared')
 assert.ok(envDomain.tables.envs.valueSchema && envDomain.tables.settings.valueSchema && envDomain.tables.types.valueSchema)
 envDomain.tables.envs.valueSchema.parse({ id: 'legacy', kind: 'server', host: '1.2.3.4' }, 'stored records are lenient and migrated on read')
 console.log('✓ schema/domain')
