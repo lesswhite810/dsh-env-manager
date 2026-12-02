@@ -1,17 +1,19 @@
 # dsh-env-manager · 环境管理插件
 
-DeepSeek Harness（DSH）插件：在对话和图形界面里统一管理「环境」——每个环境由环境信息 + 任意多个**环境内容**组成。内置 4 种内容类型：
+DeepSeek Harness（DSH）插件：在对话和图形界面里统一管理「环境」——每个环境由环境信息 + 任意多个**环境内容**组成。内置 5 种内容类型，分两类：**Web 应用**（用浏览器打开的地址）和**主机**（用 SSH / 远程桌面登录的机器）：
 
 | 类型 | 类别 | 必填项（可配置） | 其他字段 | 账号 |
 | --- | --- | --- | --- | --- |
-| 管理面 `admin` | web | 地址、Web 账号、Web 密码 | — | Web 登录 + 后端账号 |
-| 业务面 `business` | web | 地址、Web 账号、Web 密码 | — | Web 登录 + 后端账号 |
-| 租户面 `tenant` | web | 地址、Web 账号、Web 密码 | — | Web 登录 + 后端账号 |
-| 服务器 `server` | server | 主机地址（固定） | 端口、登录方式（SSH / 远程桌面 / Web 控制台 / 其他）、Web 控制台地址、服务说明 | 系统账号 |
+| 管理面 `admin` | Web 应用 | 地址、Web 密码 | 所在主机、Web 账号、后端账号、后端密码 | Web 登录 + 后端账号 |
+| 业务面 `business` | Web 应用 | 地址、Web 密码 | 同上 | Web 登录 + 后端账号 |
+| 租户面 `tenant` | Web 应用 | 地址、Web 密码 | 同上 | Web 登录 + 后端账号 |
+| Web 控制台 `console` | Web 应用 | 地址 | 同上 | Web 登录 + 后端账号 |
+| 主机 `server` | 主机 | 主机地址（固定） | 端口、登录方式（SSH / 远程桌面 / 其他）、服务说明 | 系统账号 |
 
 - 同一环境里可任意组合、同类型可多个（例如两个业务面，可加别名区分）。
-- 新建环境默认只带一个「服务器」内容，可改成管理面 / 业务面，也可继续添加。
-- **必填项由类型决定，且可以配置**：页面上「类型管理」里可新增 / 删除类型、勾选每个类型的必填项（地址、Web 账号、Web 密码、后端账号、后端密码 / 端口、登录方式、Web 控制台地址、服务说明、系统账号、密码）。密码类必填项按「解析后是否存在」判断——业务面 / 租户面的 Web 密码留空时若能继承管理面的 Web 密码，视为满足。
+- 新建环境默认只带一个「主机」内容，可改成管理面 / 业务面，也可继续添加。
+- **Web 应用与主机分开建模**：`1.1.1.1:31943` 这类用浏览器访问的地址填在 Web 应用里（协议自动补全为 `http://`，可切换 `https://`）；`1.1.1.1:22` 这类登录入口填在主机里（主机地址 + 端口 + 登录方式，自动生成 `ssh` / `mstsc` 命令）。Web 应用可选「所在主机」，详情页显示该主机及登录命令；主机卡片显示运行内容。没有 Web 界面的服务（如 DNS 服务器）只建一个主机即可。
+- **必填项由类型决定，且可以配置**：页面上「类型管理」里可新增 / 删除类型、勾选每个类型的必填项（地址、Web 账号、Web 密码、后端账号、后端密码 / 端口、登录方式、服务说明、系统账号、密码）。密码类必填项按「解析后是否存在」判断——业务面 / 租户面的 Web 密码留空时若能继承管理面的 Web 密码，视为满足；账号类必填项要求显式填写（默认账号不算）。
 - 类型既可在界面里管理，也可通过插件配置 `extraTypes` 预置（见下文）。
 
 ## 安装
@@ -35,10 +37,10 @@ DeepSeek Harness（DSH）插件：在对话和图形界面里统一管理「环�
 | Web 密码 | — | 管理面 / 业务面 / 租户面留空时，取第一个设置了密码的「管理面」的 Web 密码 |
 | 后端账号 | `sopuser` | 每个内容可单独设置；留空取默认 |
 | 后端密码 | — | 留空：默认后端密码 → 管理面 Web 密码 |
-| 系统账号（服务器） | `root` | 留空取默认 |
-| 服务器密码 | — | 留空取默认服务器密码（不继承管理面 Web 密码） |
+| 系统账号（主机） | `root` | 留空取默认 |
+| 主机密码 | — | 留空取默认主机密码（不继承管理面 Web 密码） |
 
-默认值都可在「默认账号」对话框（页面右上齿轮）修改：Web 账号 / 后端账号 / 服务器账号、默认后端密码、默认服务器密码。密码显示处会标注来源：`同管理面` / `默认` / `未设置`。
+默认值都可在「默认账号」对话框（页面右上齿轮）修改：Web 账号 / 后端账号 / 主机账号、默认后端密码、默认主机密码。密码显示处会标注来源：`同管理面` / `默认` / `未设置`。
 
 ## 类型管理
 
@@ -51,8 +53,8 @@ DeepSeek Harness（DSH）插件：在对话和图形界面里统一管理「环�
 
 ## 图形界面
 
-- **整页**：卡片列表（每个环境一张卡，每行一个内容：类型标签、地址或主机、Web / 后端账号摘要），搜索、按类型筛选、统计；详情页（每个内容的地址与账号、显示 / 复制密码、版本历史、备注）；编辑表单（环境信息 + 环境内容列表，每项可选类型、填字段、删除，「添加内容」追加；必填项随类型配置变化，带 `*` 标记）。
-- **跳转**：地址栏 `↗` 系统浏览器打开，`⊡` 应用内浏览器打开，`⧉` 复制地址；服务器 `⧉` 复制登录命令（`ssh user@host -p port` / `mstsc /v:host`）。
+- **整页**：卡片列表（每个环境一张卡，每行一个内容：类型标签、地址或主机、所在主机、Web / 后端账号摘要），搜索、按类型筛选、统计；详情页（每个内容的地址与账号、所在主机及其登录命令、显示 / 复制密码、版本历史、备注）；编辑表单（环境信息 + 环境内容列表，每项可选类型、填字段、删除，「添加内容」追加；必填项随类型配置变化，带 `*` 标记）。
+- **跳转**：地址栏 `↗` 系统浏览器打开，`⊡` 应用内浏览器打开，`⧉` 复制地址；主机 `⧉` 复制登录命令（`ssh user@host -p port` / `mstsc /v:host`）。
 - **右侧栏页签**：紧凑卡片，点击「完整页面」跳到整页。
 - **会话标题栏「环境」按钮**：直接打开整页。
 - 适配浅色 / 深色主题（使用 DSH `--dsw-*` 主题变量，并对低对比度的链接 / 次要文字 / 警告色做了 WCAG AA 校正）。
@@ -64,13 +66,14 @@ DeepSeek Harness（DSH）插件：在对话和图形界面里统一管理「环�
 | 「列出所有环境」 | `env_list` |
 | 「看看 prod 环境详情」 | `env_get { id: "prod" }` |
 | 「新建环境 demo，名称 演示」 | `env_save { id, name }` |
-| 「给 demo 加一个 DNS 服务器 192.168.1.53」 | `env_component_set { id: "demo", type: "server", host: "192.168.1.53", service: "DNS" }` |
+| 「给 demo 加一台主机 192.168.1.53（DNS）」 | `env_component_set { id: "demo", type: "server", host: "192.168.1.53", service: "DNS" }` |
+| 「demo 的业务面 1.1.1.1:31943 部署在主机 server 上」 | `env_component_set { id: "demo", type: "business", url: "1.1.1.1:31943", hostKey: "server" }`（地址自动补全为 `http://`） |
 | 「把 demo 的管理面地址改成 https://admin.demo.com，Web 密码 123」 | `env_component_set { id: "demo", key: "admin", url, webPassword }` |
 | 「demo 增加第二个业务面」 | `env_component_set { id: "demo", type: "business", url }` |
 | 「删掉 demo 的租户面」 | `env_component_remove { id: "demo", key: "tenant" }` |
 | 「默认后端账号改成 svc」 | `env_settings { backendUsername: "svc" }` |
 | 「有哪些内容类型？」 | `env_types` |
-| 「新增类型 堡垒机 bastion，服务器类，端口必填」 | `env_type_set { key: "bastion", label: "堡垒机", category: "server", requirePort: true }` |
+| 「新增类型 堡垒机 bastion，主机类，端口必填」 | `env_type_set { key: "bastion", label: "堡垒机", category: "server", requirePort: true }` |
 | 「租户面的地址不用必填」 | `env_type_set { key: "tenant", requireUrl: false }` |
 | 「删掉 bastion 类型」 | `env_type_delete { key: "bastion" }`（内置类型或仍被使用时会拒绝） |
 | 「打开 prod 的管理面」 | `env_open { id: "prod", component: "admin" }` → 返回可点击链接 / 登录命令 |
@@ -102,10 +105,10 @@ extraTypes:
 
 ## 数据存储
 
-- 环境记录：DSH storage-domain 单元 `envmanager`（JSON 文件，桌面版位于 `<profile>/../storages/envmanager.json`），结构 `{ id, name, version, tags, note, components: [{ key, type, name?, url? | host?, port?, access?, consoleUrl?, service?, webUsername?, backendUsername?, serverUsername? }], history, createdAt, updatedAt }`。
+- 环境记录：DSH storage-domain 单元 `envmanager`（JSON 文件，桌面版位于 `<profile>/../storages/envmanager.json`），结构 `{ id, name, version, tags, note, components: [{ key, type, name?, url?, hostKey? | host?, port?, access?, service?, webUsername?, backendUsername?, serverUsername? }], history, createdAt, updatedAt }`（`url`/`hostKey` 属于 Web 应用，`host`/`port`/`access`/`service` 属于主机，账号字段两者都可能有）。
 - 密码：credentials 记录 `envmanager/<环境标识>`，`{ components: { [key]: { webPassword?, backendPassword?, serverPassword? } } }`；默认密码在 `envmanager/defaults`。
 - 类型：同一单元的 `types` 表（`{ key, label, category, required }`），内置类型未修改时不落盘。
-- 迁移：1.x 版本的「面」模型 / `kind: server` 记录与密码在读取时自动转换为内容列表，保存后写回新结构；凭据迁移无需手动处理。
+- 迁移：1.x 版本的「面」模型 / `kind: server` 记录与密码在读取时自动转换为内容列表，保存后写回新结构；凭据迁移无需手动处理。1.3 及以前主机上的「Web 控制台地址」会拆成一个「Web 控制台」内容并关联到该主机，登录方式「Web 控制台」改为「SSH」。
 
 ## 开发
 

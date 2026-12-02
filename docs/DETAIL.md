@@ -9,19 +9,23 @@
 
 | 类型 | 类别 | 必填项（默认，可配置） | 其他字段 | 账号 |
 | --- | --- | --- | --- | --- |
-| 管理面 `admin` | web | 地址、Web 账号、Web 密码 | — | Web 登录、后端账号 |
-| 业务面 `business` | web | 地址、Web 账号、Web 密码 | — | Web 登录、后端账号 |
-| 租户面 `tenant` | web | 地址、Web 账号、Web 密码 | — | Web 登录、后端账号 |
-| 服务器 `server` | server | 主机地址（固定） | 端口、登录方式、Web 控制台地址、服务说明 | 系统账号 |
+| 管理面 `admin` | Web 应用 | 地址、Web 密码 | 所在主机、Web 账号、后端账号、后端密码 | Web 登录、后端账号 |
+| 业务面 `business` | Web 应用 | 地址、Web 密码 | 同上 | Web 登录、后端账号 |
+| 租户面 `tenant` | Web 应用 | 地址、Web 密码 | 同上 | Web 登录、后端账号 |
+| Web 控制台 `console` | Web 应用 | 地址 | 同上 | Web 登录、后端账号 |
+| 主机 `server` | 主机 | 主机地址（固定） | 端口、登录方式（SSH / 远程桌面 / 其他）、服务说明 | 系统账号 |
 
-校验规则：每个类型有各自的必填项集合（见「类型管理」）。普通字段为空即报错；密码类必填项按**解析后是否存在**判断——业务面 / 租户面的 Web 密码留空时若能继承管理面的 Web 密码、后端密码留空时有默认后端密码、服务器密码留空时有默认服务器密码，都视为满足。另外 web 类内容填了地址则必须是 http(s)，server 类内容主机地址必须是 IP / 域名（可带端口）。
+- **Web 应用**：用浏览器访问的地址。填 `1.1.1.1:31943`、`app.example.com/path`、`[::1]:8080` 这类不带协议的地址时自动补全为 `http://`（表单里可切换 `https://`），也接受完整 URL；其他协议会被拒绝并提示改用「主机」。可选「所在主机」：关联同一环境里的一个主机类内容后，详情页与 `env_open` 会显示该主机的地址和登录命令（`hostKey`，新建时可用 `#序号` 引用同次提交里的第 N 个内容）。
+- **主机**：用 SSH / 远程桌面登录的机器。主机地址必须是 IP / 域名（可带端口，`[IPv6]:端口` 亦可），不能带协议或路径；按登录方式生成命令：SSH `ssh user@host -p port`（22 省略），远程桌面 `mstsc /v:host[:port]`（3389 省略）。没有 Web 界面的服务（如 DNS 服务器）只建一个主机即可；需要记录它的管理页面时另加一个「Web 控制台」内容并关联到该主机。
+
+校验规则：每个类型有各自的必填项集合（见「类型管理」）。普通字段为空即报错；密码类必填项按**解析后是否存在**判断——业务面 / 租户面的 Web 密码留空时若能继承管理面的 Web 密码、后端密码留空时有默认后端密码、主机密码留空时有默认主机密码，都视为满足；账号类必填项要求显式填写，默认账号不算。Web 应用填了地址则必须是 http(s)（自动补全后）。
 
 ### 类型管理
 
 - 页面右上「类型管理」列出所有类型：名称、标识、类别、必填项、内置 / 自定义。
 - 新增：名称 + 标识（`^[a-z][a-z0-9-]*$`，创建后不可改）+ 类别（创建后不可改）+ 必填项；新类型默认带同类别的内置必填项。
 - 修改：名称与必填项；内置类型不可删除，自定义类型可删除（仍被环境使用时拒绝并列出环境）。
-- 可配置的必填项：web 类 → 地址、Web 账号、Web 密码、后端账号、后端密码；server 类 → 主机地址（固定必填）、端口、登录方式、Web 控制台地址、服务说明、系统账号、密码。
+- 可配置的必填项：Web 应用类 → 地址、Web 账号、Web 密码、后端账号、后端密码；主机类 → 主机地址（固定必填）、端口、登录方式、服务说明、系统账号、密码。
 - 也可用插件配置 `extraTypes` 预置类型（启动时只补齐缺失的类型，不覆盖界面上的修改），元素 `key` / `label` / `category` / `required`。
 
 ## 账号与密码
@@ -34,16 +38,16 @@
 | Web 密码 | 自定义 → 第一个设置了密码的「管理面」内容的 Web 密码（标注「同管理面」） |
 | 后端账号 | 自定义 → 默认后端账号（`sopuser`） |
 | 后端密码 | 自定义 → 默认后端密码（标注「默认」）→ 管理面 Web 密码（标注「同管理面」） |
-| 系统账号 | 自定义 → 默认服务器账号（`root`） |
-| 服务器密码 | 自定义 → 默认服务器密码（不继承 Web 密码） |
+| 系统账号 | 自定义 → 默认主机账号（`root`） |
+| 主机密码 | 自定义 → 默认主机密码（不继承 Web 密码） |
 
 默认账号与默认密码在「默认账号」对话框修改，分别存于 storage-domain `settings` 表与 credentials `envmanager/defaults`；密码永不出现在配置里，工具与面板默认只返回「是否已设置 / 来源」，显式 `revealSecrets` / `--reveal` 才返回明文。
 
 ## 图形界面
 
-- **整页（左侧导航「环境管理」）**：搜索 + 类型筛选 + 统计；环境卡片逐行列出内容：类型、地址或主机、账号摘要；地址栏按钮 `↗` 系统浏览器、`⊡` 应用内浏览器、`⧉` 复制；服务器提供「复制登录命令」（SSH `ssh user@host -p port`，远程桌面 `mstsc /v:host[:port]`，Web 控制台直接给地址）。
-- **详情**：每个内容一段：地址与打开按钮、Web 登录 / 后端账号（或系统账号）可显示、复制；版本历史；备注；删除（二次确认）。
-- **编辑**：环境信息 + 内容列表（每项类型下拉、字段、删除），「添加内容」。新建时默认只有一个「服务器」内容，可改成其他类型（字段随之切换，别名保留）；必填项随类型配置变化并以 `*` 标记，密码类必填项若可继承则不再强制。
+- **整页（左侧导航「环境管理」）**：搜索 + 类型筛选 + 统计；环境卡片逐行列出内容：类型、地址或主机、所在主机、账号摘要；地址栏按钮 `↗` 系统浏览器、`⊡` 应用内浏览器、`⧉` 复制；主机提供「复制登录命令」与「复制主机地址」，并显示运行内容。
+- **详情**：每个内容一段：Web 应用 = 地址与打开按钮、所在主机及其登录命令、Web 登录 / 后端账号；主机 = 主机地址、登录方式、服务说明、系统账号、登录命令、运行内容；可显示、复制密码；版本历史；备注；删除（二次确认）。
+- **编辑**：环境信息 + 内容列表（每项类型下拉、字段、删除），「添加内容」。新建时默认只有一个「主机」内容，可改成其他类型（字段随之切换，别名保留）；Web 应用的地址由「协议」下拉 + 地址输入框组成，「所在主机」下拉列出同环境里的主机类内容；必填项随类型配置变化并以 `*` 标记，密码类必填项若可继承则不再强制。
 - **类型管理**：右上按钮，增删改类型与必填项（见上文）。
 - **右侧栏页签**：紧凑卡片，可跳转整页。
 - 主题：全部颜色来自 DSH `--dsw-*` 变量并按 WCAG AA 做了对比度校正，浅色 / 深色主题均已验证。
@@ -55,10 +59,10 @@
 | `env_list` | — | 全部环境（含默认账号设置与类型列表） |
 | `env_get` | `id`，`revealSecrets?` | 单个环境详情 |
 | `env_save` | `id`、`name`、`version?`、`changeNote?`、`tags?`、`note?` | 新建 / 修改环境信息（不改内容） |
-| `env_component_set` | `id`、`key?`、`type?`、`name?`、`url?`、`host?`、`port?`、`access?`、`consoleUrl?`、`service?`、`webUsername?`、`webPassword?`、`backendUsername?`、`backendPassword?`、`serverUsername?`、`serverPassword?` | 带 `key` 修改，否则新增 |
+| `env_component_set` | `id`、`key?`、`type?`、`name?`、`url?`、`hostKey?`、`host?`、`port?`、`access?`（`ssh` / `rdp` / `other`）、`service?`、`webUsername?`、`webPassword?`、`backendUsername?`、`backendPassword?`、`serverUsername?`、`serverPassword?` | 带 `key` 修改，否则新增；`url` 自动补全 `http://` |
 | `env_component_remove` | `id`、`key` | 删除内容（连同其密码） |
 | `env_types` | — | 列出内容类型（含必填项） |
-| `env_type_set` | `key`、`label?`、`category?`（`web` / `server`）、`requireUrl?`、`requireWebUsername?`、`requireWebPassword?`、`requireBackendUsername?`、`requireBackendPassword?`、`requirePort?`、`requireAccess?`、`requireConsoleUrl?`、`requireService?`、`requireServerUsername?`、`requireServerPassword?` | 新增 / 修改类型；省略的项保持不变 |
+| `env_type_set` | `key`、`label?`、`category?`（`web` / `server`）、`requireUrl?`、`requireWebUsername?`、`requireWebPassword?`、`requireBackendUsername?`、`requireBackendPassword?`、`requirePort?`、`requireAccess?`、`requireService?`、`requireServerUsername?`、`requireServerPassword?` | 新增 / 修改类型；省略的项保持不变 |
 | `env_type_delete` | `key` | 删除自定义类型（内置或仍被使用时拒绝） |
 | `env_settings` | `webUsername?`、`backendUsername?`、`serverUsername?`、`backendPassword?`、`serverPassword?` | 无参 = 查看；空字符串 = 清除 / 恢复内置默认 |
 | `env_open` | `id`、`component?`（key 或类型） | 返回链接与登录命令的 Markdown |

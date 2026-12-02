@@ -43,24 +43,33 @@
 
   // ---- 与 Host (index.js) 相同语义的迷你实现：环境 = 环境级字段 + 环境内容列表 ----
   const at = '2026-11-28T09:12:00.000Z';
-  const DEFAULT_REQUIRED = { web: { url: true, webUsername: true, webPassword: true }, server: { host: true } };
+  const DEFAULT_REQUIRED = { web: { url: true, webPassword: true }, console: { url: true }, server: { host: true } };
   const TYPES = [
     { key: 'admin', label: '管理面', category: 'web', builtin: true, required: Object.assign({}, DEFAULT_REQUIRED.web) },
     { key: 'business', label: '业务面', category: 'web', builtin: true, required: Object.assign({}, DEFAULT_REQUIRED.web) },
     { key: 'tenant', label: '租户面', category: 'web', builtin: true, required: Object.assign({}, DEFAULT_REQUIRED.web) },
-    { key: 'server', label: '服务器', category: 'server', builtin: true, required: Object.assign({}, DEFAULT_REQUIRED.server) },
+    { key: 'console', label: 'Web 控制台', category: 'web', builtin: true, required: Object.assign({}, DEFAULT_REQUIRED.console) },
+    { key: 'server', label: '主机', category: 'server', builtin: true, required: Object.assign({}, DEFAULT_REQUIRED.server) },
   ];
   const typeOf = (key) => TYPES.find((t) => t.key === key) || { key, label: key, category: 'web', builtin: false, required: {} };
   const BUILTIN = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' };
   const SETTINGS = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' };
   const DEFAULTS = { backendPassword: 'Sop-db!2026' };
-  const ACCESS_LABEL = { ssh: 'SSH', rdp: '远程桌面', web: 'Web 控制台', other: '其他' };
+  const ACCESS_LABEL = { ssh: 'SSH', rdp: '远程桌面', other: '其他' };
+  // 主机登录命令（与 Host 端 serverLoginCommand 一致）
+  const loginCommand = (c, username) => {
+    const host = String(c.host || '').replace(/^\[|\]$/g, (m) => (m === '[' || m === ']' ? '' : m));
+    const access = c.access || 'ssh';
+    if (access === 'rdp') return 'mstsc /v:' + host + (c.port && c.port !== 3389 ? ':' + c.port : '');
+    if (access === 'other') return '';
+    return 'ssh ' + (username ? username + '@' : '') + host + (c.port && c.port !== 22 ? ' -p ' + c.port : '');
+  };
   // 原始记录（未解析默认值）；密码单独存放在 SECRETS（相当于 credentials）
   const META = [
     { id: 'dns', name: 'DNS 服务器（机房 A）', version: 'v9.18', tags: ['基础设施', '机房A'], note: '主备两台，备机 192.168.1.54；变更需同步网络组。', versionHistory: [{ version: 'v9.16', note: '安全补丁', at }], createdAt: at, updatedAt: at,
-      components: [{ key: 'server', type: 'server', host: '192.168.1.53', access: 'ssh', service: 'DNS / DHCP' }] },
+      components: [{ key: 'server', type: 'server', host: '192.168.1.53', access: 'ssh', service: 'DNS / DHCP' }, { key: 'console', type: 'console', url: 'http://192.168.1.53:8443/', hostKey: 'server' }] },
     { id: 'jump', name: '跳板机', version: '', tags: [], note: '', versionHistory: [], createdAt: at, updatedAt: at,
-      components: [{ key: 'server', type: 'server', host: '10.0.0.1', port: 3390, access: 'rdp', service: '跳板机', consoleUrl: 'https://jump.example.com/', serverUsername: 'administrator' }] },
+      components: [{ key: 'server', type: 'server', host: '10.0.0.1', port: 3390, access: 'rdp', service: '跳板机', serverUsername: 'administrator' }, { key: 'console', type: 'console', url: 'https://jump.example.com/', hostKey: 'server' }] },
     { id: 'dev', name: '开发环境', version: 'v1.1.0', tags: ['dev', '内部'], note: '每周三晚自动重建数据库，重建期间不可用。',
       versionHistory: [{ version: 'v1.0.2', note: '升级到 1.1 分支', at }, { version: 'v1.0.0', note: '', at }], createdAt: at, updatedAt: at,
       components: [{ key: 'business', type: 'business', url: 'https://dev.example.com/', webUsername: 'devops' }, { key: 'admin', type: 'admin', url: 'https://admin-dev.example.com/' }] },
@@ -75,10 +84,11 @@
       createdAt: at, updatedAt: at,
       components: [
         { key: 'admin', type: 'admin', url: 'https://admin.example-corporation.internal/' },
-        { key: 'business', type: 'business', url: 'https://app.example-corporation.internal/portal/' },
+        { key: 'business', type: 'business', url: 'http://1.1.1.1:31943/', hostKey: 'server-2' },
         { key: 'business-2', type: 'business', name: '报表服务', url: 'https://report.example-corporation.internal/' },
         { key: 'tenant', type: 'tenant', url: 'https://tenant.example-corporation.internal/' },
         { key: 'server', type: 'server', host: 'db-prod-01.internal', port: 22, access: 'ssh', service: '主数据库' },
+        { key: 'server-2', type: 'server', name: '应用服务器', host: '1.1.1.1', port: 22, access: 'ssh', service: 'Tomcat / 应用节点' },
       ] },
     { id: 'demo', name: '演示环境（旧数据）', version: 'v0.9.0', tags: [], note: '只有业务面、没有管理面：业务面的 Web 密码需自行填写。', versionHistory: [], createdAt: at, updatedAt: at,
       components: [{ key: 'business', type: 'business', url: 'https://demo.some-really-long-domain-name-for-overflow-testing.example-corporation.internal/portal/entry?from=env-manager' }] },
@@ -94,7 +104,15 @@
   function resolve(id) {
     const meta = META.find((e) => e.id === id);
     const components = []; const accounts = {};
-    const adminWebPw = (meta.components.find((c) => c.type === 'admin' && secretsOf(id, c.key).webPassword) || {}) && (() => { const c = meta.components.find((c) => c.type === 'admin' && secretsOf(id, c.key).webPassword); return c ? secretsOf(id, c.key).webPassword : ''; })();
+    const adminWithPw = meta.components.find((c) => c.type === 'admin' && secretsOf(id, c.key).webPassword);
+    const adminWebPw = adminWithPw ? secretsOf(id, adminWithPw.key).webPassword : '';
+    // 第一遍：主机信息（供 Web 内容关联展示）
+    const hostView = {};
+    for (const c of meta.components) {
+      if (typeOf(c.type).category !== 'server') continue;
+      const username = c.serverUsername || SETTINGS.serverUsername || BUILTIN.serverUsername;
+      hostView[c.key] = { key: c.key, name: c.name, host: c.host, port: c.port, access: c.access || 'ssh', service: c.service, loginCommand: loginCommand(c, username) };
+    }
     for (const c of meta.components) {
       const t = typeOf(c.type); const s = secretsOf(id, c.key);
       if (t.category === 'server') {
@@ -102,7 +120,9 @@
         const password = s.serverPassword || DEFAULTS.serverPassword || '';
         const source = s.serverPassword ? 'custom' : (DEFAULTS.serverPassword ? 'config' : 'none');
         const account = { username, usernameSource: c.serverUsername ? 'custom' : 'default', hasPassword: !!password, passwordSource: source };
-        components.push({ key: c.key, type: t.key, typeLabel: t.label, category: 'server', name: c.name, host: c.host, port: c.port, access: c.access || (c.consoleUrl ? 'web' : 'ssh'), accessLabel: ACCESS_LABEL[c.access || (c.consoleUrl ? 'web' : 'ssh')], consoleUrl: c.consoleUrl, service: c.service, account });
+        const access = c.access || 'ssh';
+        const links = meta.components.filter((w) => typeOf(w.type).category === 'web' && w.hostKey === c.key).map((w) => ({ key: w.key, typeLabel: typeOf(w.type).label, name: w.name }));
+        components.push({ key: c.key, type: t.key, typeLabel: t.label, category: 'server', name: c.name, host: c.host, port: c.port, access, accessLabel: ACCESS_LABEL[access], service: c.service, account, links });
         accounts[c.key] = { server: { username, password, source } };
       } else {
         const webPassword = s.webPassword || (t.key === 'admin' ? '' : adminWebPw);
@@ -111,7 +131,10 @@
         const backendSource = s.backendPassword ? 'custom' : (DEFAULTS.backendPassword ? 'config' : (webPassword ? 'admin' : 'none'));
         const web = { username: c.webUsername || SETTINGS.webUsername, usernameSource: c.webUsername ? 'custom' : 'default', hasPassword: !!webPassword, passwordSource: webSource };
         const backend = { username: c.backendUsername || SETTINGS.backendUsername, usernameSource: c.backendUsername ? 'custom' : 'default', hasPassword: !!backendPassword, passwordSource: backendSource };
-        components.push({ key: c.key, type: t.key, typeLabel: t.label, category: t.category, name: c.name, url: c.url, web, backend });
+        // 所在主机：关联的主机被删除后静默忽略（与 Host viewOf 一致）
+        const hv = c.hostKey ? hostView[c.hostKey] : null;
+        const host = hv ? { key: hv.key, name: hv.name, host: hv.host, port: hv.port, access: hv.access, accessLabel: ACCESS_LABEL[hv.access], service: hv.service, summary: hv.host + (hv.port ? ':' + hv.port : '') + '（' + ACCESS_LABEL[hv.access] + '）', loginCommand: hv.loginCommand } : undefined;
+        components.push(compact({ key: c.key, type: t.key, typeLabel: t.label, category: t.category, name: c.name, url: c.url, hostKey: hv ? c.hostKey : undefined, host, web, backend }));
         accounts[c.key] = { web: { username: web.username, password: webPassword, source: webSource }, backend: { username: backend.username, password: backendPassword, source: backendSource } };
       }
     }
@@ -152,16 +175,30 @@
         }
         c.type = c.type || item.type;
         const server = typeOf(c.type).category === 'server';
-        for (const f of ['name'].concat(server ? ['host', 'access', 'consoleUrl', 'service', 'serverUsername'] : ['url', 'webUsername', 'backendUsername'])) {
+        for (const f of ['name'].concat(server ? ['host', 'access', 'service', 'serverUsername'] : ['hostKey', 'webUsername', 'backendUsername'])) {
           if (item[f] !== undefined) { if (item[f] === '') delete c[f]; else c[f] = item[f]; }
+        }
+        if (!server && item.url !== undefined) {
+          // 与 Host normalizeWebUrl 一致：IP:端口 / 域名 自动补 http://，其他协议拒绝
+          const v = String(item.url).trim();
+          if (!v) delete c.url;
+          else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v) && !/^https?:\/\//i.test(v)) return { error: [400, { ok: false, code: 'env/invalid-url', error: '地址 "' + v + '" 无法识别：请填写 http(s):// 地址或 IP:端口（自动按 http:// 打开）；SSH / 远程桌面请用「主机」类型。' }] };
+          else c.url = /^https?:\/\//i.test(v) ? v : 'http://' + v;
         }
         if (server) {
           if (item.port !== undefined) { if (item.port === '') delete c.port; else c.port = Number(item.port); }
           const inline = /^([^:]+):(\d+)$/.exec(String(c.host || ''));
           if (inline && item.port === undefined) { c.host = inline[1]; c.port = Number(inline[2]); }
-          if (!c.host) return { error: [400, { ok: false, code: 'env/missing-field', error: '环境内容 "' + c.key + '" 是服务器类型，必须填写主机地址（host）' }] };
+          if (!c.host) return { error: [400, { ok: false, code: 'env/missing-field', error: '环境内容 "' + c.key + '" 是主机类型，必须填写主机地址（host）' }] };
         }
         next.push(c); used.add(c.key);
+      }
+      // 所在主机：新内容可用 #n 指代本次提交的第 n 个内容
+      for (const c of next) {
+        if (typeof c.hostKey !== 'string' || c.hostKey[0] !== '#') continue;
+        const ref = next[Number(c.hostKey.slice(1)) - 1];
+        if (!ref || typeOf(ref.type).category !== 'server') return { error: [400, { ok: false, code: 'env/invalid-host-link', error: '环境内容 "' + c.key + '" 关联的所在主机不存在' }] };
+        c.hostKey = ref.key;
       }
       components = next;
       // secrets: drop removed keys, apply passwords
