@@ -1,4 +1,4 @@
-// Integration test (v4 component model): full Host flow (store + tools + /env command + HTTP routes) against an in-memory ctx.
+// Integration test (v5 component model + type registry): full Host flow (store + tools + /env command + HTTP routes) against an in-memory ctx.
 import assert from 'node:assert/strict'
 import { apply, fallbackRequestTrust, name, inject } from '../index.js'
 
@@ -16,7 +16,8 @@ const makeTable = () => {
 }
 const envsTable = makeTable()
 const settingsTable = makeTable()
-const tables = { envs: envsTable, settings: settingsTable }
+const typesTable = makeTable()
+const tables = { envs: envsTable, settings: settingsTable, types: typesTable }
 const creds = new Map()
 const tools = new Map()
 const commands = new Map()
@@ -40,18 +41,18 @@ const ctx = {
   },
 }
 const exec = { agent: undefined, signal: undefined }
-const TOOL_NAMES = ['env_list', 'env_get', 'env_save', 'env_component_set', 'env_component_remove', 'env_settings', 'env_delete', 'env_open']
+const TOOL_NAMES = ['env_list', 'env_get', 'env_save', 'env_component_set', 'env_component_remove', 'env_types', 'env_type_set', 'env_type_delete', 'env_settings', 'env_delete', 'env_open']
 
 assert.equal(name, 'env-manager')
 assert.deepEqual(inject, ['tools', 'storageDomain', 'credentials'])
 apply(ctx, { extraTypes: [{ key: 'bastion', label: '堡垒机', category: 'server' }] })
-assert.equal(tools.size, 8, 'eight tools registered')
+assert.equal(tools.size, 11, 'eleven tools registered')
 for (const tool of TOOL_NAMES) assert.ok(tools.has(tool), tool)
 assert.ok(commands.has('env'))
 assert.equal(routes.length, 1)
 assert.equal(routes[0].path, '/api/env-manager')
 assert.equal(routes[0].kind, 'prefix')
-console.log('✓ apply registers 8 tools, /env command, prefix route')
+console.log('✓ apply registers 11 tools, /env command, prefix route')
 
 // ---- HTTP helpers ----
 async function call(method, url, body, headers = {}) {
@@ -109,13 +110,15 @@ console.log('✓ auth guard fallback (loopback / bind address / cross-site / ori
 r = await call('GET', '/api/env-manager/types'); assert.equal(r.status, 200); assert.equal(r.body.ok, true)
 assert.deepEqual(r.body.result.types.map((t) => t.key), ['admin', 'business', 'tenant', 'server', 'bastion'])
 assert.equal(r.body.result.types[4].category, 'server'); assert.equal(r.body.result.types[4].builtin, false)
+assert.deepEqual(r.body.result.types[0].required, { url: true, webUsername: true, webPassword: true }, 'builtin web types require url + web account')
+assert.deepEqual(r.body.result.types[3].required, { host: true }); assert.deepEqual(r.body.result.types[4].required, { host: true }, 'config seed without required flags')
 r = await call('GET', '/api/env-manager/envs'); assert.equal(r.status, 200)
 assert.deepEqual(r.body.result.envs, [])
 assert.deepEqual(r.body.result.settings, { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: false, hasDefaultServerPassword: false })
 assert.equal(r.body.result.types.length, 5)
 console.log('✓ GET /types + GET /envs empty, default settings')
 
-// create — no required components, no required admin password
+// create — admin web password comes from the admin component; web types need a url
 r = await call('POST', '/api/env-manager/envs', { id: 'My Dev', name: '开发环境', version: 'v1.0.0', tags: 'dev, web', components: [
   { type: 'admin', url: 'https://admin.dev.example.com', webPassword: 'adminpw' },
   { type: 'business', url: 'https://dev.example.com', webUsername: 'devuser' },
@@ -136,11 +139,14 @@ assert.equal(r.status, 200); assert.equal(r.body.result.created, true); assert.d
 r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', components: 'nope' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-input')
 r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', components: [{ type: 'db' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/unknown-type')
 r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', components: [{ type: 'server' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/missing-field')
+r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', components: [{ type: 'admin', webPassword: 'pw' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/missing-field'); assert.match(r.body.error, /管理面.*地址/)
+r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', components: [{ type: 'tenant', url: 'https://t' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/missing-field'); assert.match(r.body.error, /租户面.*Web 密码/, 'no admin password to inherit')
 r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', components: [{ type: 'admin', url: 'javascript:alert(1)' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-url')
 r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', components: [{ type: 'server', host: '1.2.3.4:99999' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-port')
 r = await call('POST', '/api/env-manager/envs', { id: 'x' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/missing-field')
 r = await call('POST', '/api/env-manager/envs', { id: '1bad', name: 'X' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-id')
 r = await call('POST', '/api/env-manager/envs', '{ bad json'); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-json')
+assert.equal(envsTable.get('x'), undefined, 'failed creates leave no record')
 console.log('✓ POST /envs creates env + credential grant; validation codes')
 
 // secrets + get
@@ -250,6 +256,51 @@ r = await call('GET', '/api/env-manager/envs/test/secrets'); assert.equal(r.body
 out = JSON.parse(await run('env_settings', { serverUsername: 'ops' })); assert.equal(out.settings.serverUsername, 'ops')
 out = JSON.parse(await run('env_settings', {})); assert.equal(out.settings.serverUsername, 'ops')
 console.log('✓ env_settings / /settings')
+
+// type management: edit builtins (label + required), add / delete custom types, protection rules
+r = await call('POST', '/api/env-manager/types/bastion', { label: '堡垒机（跳板）', required: { port: true } }); assert.equal(r.status, 200, JSON.stringify(r.body))
+let types = r.body.result.types
+assert.equal(types.find((t) => t.key === 'bastion').label, '堡垒机（跳板）'); assert.deepEqual(types.find((t) => t.key === 'bastion').required, { port: true, host: true })
+assert.deepEqual(typesTable.get('bastion'), { key: 'bastion', label: '堡垒机（跳板）', category: 'server', required: { port: true, host: true } }, 'custom type row persisted')
+r = await call('POST', '/api/env-manager/types/db', { label: '数据库', category: 'server', required: { service: true } }); assert.equal(r.status, 200, JSON.stringify(r.body))
+types = r.body.result.types
+assert.deepEqual(types.map((t) => t.key), ['admin', 'business', 'tenant', 'server', 'bastion', 'db'])
+assert.deepEqual(types.find((t) => t.key === 'db'), { key: 'db', label: '数据库', category: 'server', builtin: false, required: { service: true, host: true } })
+r = await call('POST', '/api/env-manager/types/admin', { label: '管理后台' }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.result.types.find((t) => t.key === 'admin').label, '管理后台')
+assert.deepEqual(typesTable.get('admin'), { key: 'admin', label: '管理后台', category: 'web', required: { url: true, webUsername: true, webPassword: true } }, 'builtin row keeps its default required flags when only the label changes')
+r = await call('POST', '/api/env-manager/types/admin', { label: '后台', category: 'server' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-type', 'category immutable')
+assert.equal(typesTable.get('admin').label, '管理后台', 'refused update leaves the row untouched')
+r = await call('POST', '/api/env-manager/types/admin', { label: '' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-type')
+r = await call('POST', '/api/env-manager/types/Bad Key', { label: 'x' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-type')
+r = await call('POST', '/api/env-manager/types/new1', { label: '新类型', category: 'db' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-type')
+r = await call('DELETE', '/api/env-manager/types/admin'); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/type-builtin')
+r = await call('DELETE', '/api/env-manager/types/bastion'); assert.equal(r.status, 409); assert.equal(r.body.code, 'env/type-in-use'); assert.match(r.body.error, /test/)
+r = await call('DELETE', '/api/env-manager/types/nope'); assert.equal(r.status, 404); assert.equal(r.body.code, 'env/unknown-type')
+r = await call('DELETE', '/api/env-manager/types/db'); assert.equal(r.status, 200); assert.equal(r.body.result.types.length, 5); assert.equal(typesTable.get('db'), undefined)
+r = await call('GET', '/api/env-manager/types'); assert.equal(r.body.result.types.find((t) => t.key === 'admin').label, '管理后台', 'builtin label edit persisted even though the category change was refused')
+// relaxed builtin: tenant without url / password once its required flags are off
+r = await call('POST', '/api/env-manager/types/tenant', { label: '租户面', required: { url: false, webUsername: false, webPassword: false } }); assert.equal(r.status, 200)
+r = await call('POST', '/api/env-manager/envs', { id: 'relaxed', name: '宽松', components: [{ type: 'tenant' }] }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.deepEqual(r.body.result.env.components.map((c) => [c.key, c.url]), [['tenant', undefined]])
+r = await call('POST', '/api/env-manager/types/tenant', { label: '租户面', required: { url: true, webUsername: true, webPassword: true } }); assert.equal(r.status, 200)
+r = await call('POST', '/api/env-manager/envs', { id: 'strict', name: '严格', components: [{ type: 'tenant' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/missing-field')
+// tools
+out = JSON.parse(await run('env_types', {})); assert.equal(out.types.length, 5); assert.deepEqual(out.types.find((t) => t.key === 'bastion').required, { port: true, host: true })
+out = JSON.parse(await run('env_type_set', { key: 'report', label: '报表', category: 'web', requireUrl: true, requireBackendPassword: true }))
+assert.deepEqual(out.types.find((t) => t.key === 'report'), { key: 'report', label: '报表', category: 'web', builtin: false, required: { url: true, webUsername: true, webPassword: true, backendPassword: true } }, 'new web types start from the category defaults (url + web account) plus the explicit flags')
+out = JSON.parse(await run('env_type_set', { key: 'bastion', requirePort: false, requireService: true }))
+assert.deepEqual(out.types.find((t) => t.key === 'bastion').required, { service: true, host: true }, 'flat requireXxx flags merge over the stored set')
+await assert.rejects(run('env_component_set', { id: 'bare', type: 'report' }), (e) => e.code === 'env/missing-field' && /报表.*地址/.test(e.message), 'custom web type enforces its url flag')
+out = JSON.parse(await run('env_component_set', { id: 'bare', type: 'report', url: 'https://r.example.com', webPassword: 'rpw' }))
+assert.deepEqual(out.env.components.map((c) => [c.key, c.typeLabel]), [['report', '报表']])
+await assert.rejects(run('env_component_set', { id: 'bare', type: 'bastion', host: '10.1.1.1' }), (e) => e.code === 'env/missing-field' && /堡垒机（跳板）.*服务说明/.test(e.message), 'custom server type enforces its service flag')
+await assert.rejects(run('env_type_delete', { key: 'report' }), (e) => e.code === 'env/type-in-use' && e.status === 409)
+await assert.rejects(run('env_type_delete', { key: 'server' }), (e) => e.code === 'env/type-builtin')
+out = JSON.parse(await run('env_component_remove', { id: 'bare', key: 'report' }))
+out = JSON.parse(await run('env_type_delete', { key: 'report' })); assert.equal(out.types.some((t) => t.key === 'report'), false)
+await assert.rejects(run('env_component_set', { id: 'bare', type: 'report', url: 'https://r' }), (e) => e.code === 'env/unknown-type', 'deleted type is gone')
+assert.equal(typesTable.get('report'), undefined)
+r = await call('POST', '/api/env-manager/types/admin', { label: '管理面' }); assert.equal(r.status, 200); assert.equal(r.body.result.types.find((t) => t.key === 'admin').label, '管理面', 'builtin label restored for the /env assertions below')
+console.log('✓ type management (routes + tools, builtin / in-use protection, required flags)')
 
 // legacy records (v2 planes, v3 server) migrate on read and normalize on write
 envsTable.put('legacy', { id: 'legacy', name: '旧环境', version: 'v2', businessUrl: 'https://old.example.com', adminUrl: 'https://admin.old.example.com', loginUsername: 'legacyuser', tags: ['old'], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', history: [] })

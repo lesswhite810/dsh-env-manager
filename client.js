@@ -5,7 +5,7 @@
  * 数据模型：一个环境 = 基本信息（名称 / 版本 / 标签 / 备注 / 版本历史）+ 若干「环境内容」组件，
  *   组件类型来自可扩展的类型表（内置：管理面 admin、业务面 business、租户面 tenant、服务器 server）。
  *   web 类组件：地址 + Web 登录账号 + 后端账号；server 类组件：主机 / 端口 / 登录方式 / Web 控制台 + 系统账号。
- *   新建环境默认带一个「服务器」组件，可改为其他类型或继续添加；管理面 / 业务面没有必填项。
+ *   新建环境默认带一个「服务器」组件，可改为其他类型或继续添加；每个类型的必填项在「类型管理」中配置。
  * 账号规则：Web 账号默认 admin、后端账号默认 sopuser、服务器系统账号默认 root（可在「默认账号」中修改）；
  *   Web 密码留空 = 同管理面；后端密码留空 = 默认后端密码 / 管理面 Web 密码；服务器密码留空 = 默认服务器密码。
  * 颜色全部取自 DSH 主题 token（--dsw-alias-*），自动跟随明/暗主题；界面文案统一为中文。 */
@@ -33,6 +33,14 @@ window.__ModuleLoader__.load({
     // 密码来源：custom 自定义；admin 同管理面 Web 密码；config 默认密码；none 未设置
     const SOURCE_LABEL = { admin: '同管理面', config: '默认', none: '未设置' };
     const DEFAULT_SETTINGS = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' };
+    // 类型的必填项（与 Host 端 DEFAULT_REQUIRED 一致；实际以 Host 返回的 types[].required 为准）
+    const DEFAULT_REQUIRED = { web: { url: true, webUsername: true, webPassword: true }, server: { host: true } };
+    const TYPE_FIELDS = {
+      web: ['url', 'webUsername', 'webPassword', 'backendUsername', 'backendPassword'],
+      server: ['host', 'port', 'access', 'consoleUrl', 'service', 'serverUsername', 'serverPassword'],
+    };
+    const FIELD_LABELS = { url: '地址', webUsername: 'Web 账号', webPassword: 'Web 密码', backendUsername: '后端账号', backendPassword: '后端密码', host: '主机地址', port: '端口', access: '登录方式', consoleUrl: 'Web 控制台地址', service: '服务说明', serverUsername: '系统账号', serverPassword: '密码' };
+    const CATEGORY_LABELS = { web: '应用 / 系统', server: '服务器' };
     const DEFAULT_COMPONENT_TYPE = 'server';
     const SERVER_ACCESS_LABELS = { ssh: 'SSH', rdp: '远程桌面', web: 'Web 控制台', other: '其他' };
     const DOT_CLASS = { business: 'dem-dot-business', admin: 'dem-dot-admin', tenant: 'dem-dot-tenant', server: 'dem-dot-server' };
@@ -291,6 +299,18 @@ textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;
 .dem-dialog{width:min(460px,100%);max-height:90vh;overflow:auto;border-radius:12px;border:1px solid var(--dem-border-strong);background:var(--dem-surface);box-shadow:0 16px 40px rgba(0,0,0,.28);padding:16px}
 .dem-dialog-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
 .dem-dialog-title{font-size:15px;font-weight:600}
+/* 类型管理弹窗 */
+${under('.dem-dialog.dem-dialog-types')}{width:min(680px,100%)}
+${under('.dem-type-list')}{display:flex;flex-direction:column;gap:8px;margin:4px 0 12px}
+${under('.dem-type-row')}{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--dem-border-soft);border-radius:10px;background:var(--dem-card)}
+${under('.dem-type-main')}{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+${under('.dem-type-name')}{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--dem-text);min-width:0}
+${under('.dem-type-name .dem-id')}{font-weight:400}
+${under('.dem-type-flags')}{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:11.5px;color:var(--dem-text-3)}
+${under('.dem-type-actions')}{display:flex;gap:4px;flex-shrink:0}
+${under('.dem-type-editor')}{border-top:1px solid var(--dem-border-soft);padding-top:12px;margin-top:4px}
+${under('.dem-checks')}{display:flex;flex-wrap:wrap;gap:6px 14px;padding:6px 0}
+${under('.dem-checks .dem-check')}{margin:0}
 
 /* 右侧栏面板 / 标题栏按钮 */
 .dem-panel{height:100%;overflow:auto;padding:12px;background:var(--dem-bg)}
@@ -332,6 +352,9 @@ textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;
     const deleteEnv = (id) => api('/envs/' + encodeURIComponent(id), { method: 'DELETE' });
     const getSettings = () => api('/settings').then((r) => ({ ...DEFAULT_SETTINGS, ...(r.settings || {}) }));
     const saveSettings = (input) => api('/settings', { body: input }).then((r) => ({ ...DEFAULT_SETTINGS, ...(r.settings || {}) }));
+    // 类型管理：新增 / 修改 → POST /types/:key；删除 → DELETE /types/:key（均返回最新 types）
+    const saveType = (key, input) => api('/types/' + encodeURIComponent(key), { body: input }).then((r) => r.types || []);
+    const deleteType = (key) => api('/types/' + encodeURIComponent(key), { method: 'DELETE' }).then((r) => r.types || []);
 
     // ---------------------------------------------------------------------------
     // 导航 / 工具
@@ -435,6 +458,7 @@ textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;
       info: ['M8 11.5V7.5', 'M8 5h.01', 'M8 14.5A6.5 6.5 0 1 0 8 1.5a6.5 6.5 0 0 0 0 13z'],
       back: ['M9.5 3.5L5 8l4.5 4.5'],
       env: ['M2.5 3h11', 'M2.5 8h11', 'M2.5 13h11', 'M5 1.5v3', 'M11 6.5v3', 'M7 11.5v3'],
+      types: ['M2.5 4h11', 'M2.5 8h11', 'M2.5 12h5', 'M10 12l1.5 1.5L14.5 10'],
       gear: ['M8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z', 'M6.8 1.8h2.4l.3 1.5a4.8 4.8 0 0 1 1.3.8l1.5-.5 1.2 2.1-1.1 1a4.9 4.9 0 0 1 0 1.6l1.1 1-1.2 2.1-1.5-.5a4.8 4.8 0 0 1-1.3.8l-.3 1.5H6.8l-.3-1.5a4.8 4.8 0 0 1-1.3-.8l-1.5.5-1.2-2.1 1.1-1a4.9 4.9 0 0 1 0-1.6l-1.1-1 1.2-2.1 1.5.5a4.8 4.8 0 0 1 1.3-.8z'],
     };
     function Icon({ name, size = 14, className }) {
@@ -785,41 +809,51 @@ textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;
       if (!isNew) input.changeNote = form.changeNote.trim();
       return input;
     }
-    /** 一个内容的字段组（按类型类别渲染） */
-    function ComponentFields({ types, item, setItem, isNew, placeholder }) {
+    /** 类型的必填配置（缺少配置时按内置默认值） */
+    function requiredOf(types, typeKey, category) {
+      const def = typeDef(types, typeKey);
+      if (def && def.required && typeof def.required === 'object') return def.required;
+      return DEFAULT_REQUIRED[category || (def ? def.category : 'web')] || {};
+    }
+    /** 一个内容的字段组（按类型类别渲染；必填标记来自类型配置） */
+    function ComponentFields({ types, item, setItem, isNew, placeholder, inheritable }) {
       const settings = placeholder || DEFAULT_SETTINGS;
       const server = categoryOf(types, item) === 'server';
+      const req = requiredOf(types, item.type, server ? 'server' : 'web');
+      const webFallback = !!inheritable;
+      const backendFallback = !!inheritable || !!settings.hasDefaultBackendPassword;
+      const need = (flag) => !!flag;
       const rows = [];
       const k = (suffix) => item.key + '-' + suffix;
       if (!server) {
-        rows.push(h(Field, { key: k('url'), label: '地址', hint: '可选' },
-          h('input', { className: 'dem-input', type: 'url', value: item.url, onChange: setItem('url'), placeholder: 'https://app.example.com', spellCheck: false })));
+        rows.push(h(Field, { key: k('url'), label: '地址', required: need(req.url), hint: req.url ? undefined : '可选' },
+          h('input', { className: 'dem-input', type: 'url', value: item.url, onChange: setItem('url'), placeholder: 'https://app.example.com', required: need(req.url), spellCheck: false })));
         rows.push(h(Field, { key: k('wu'), label: 'Web 账号', hint: '默认 ' + settings.webUsername },
           h('input', { className: 'dem-input', value: item.webUsername, onChange: setItem('webUsername'), placeholder: settings.webUsername, autoComplete: 'off', spellCheck: false })));
-        rows.push(h(Field, { key: k('wp'), label: 'Web 密码', hint: isNew ? undefined : (item.hasWeb ? '已设置，留空保持不变' : '留空则同管理面') },
-          h('input', { className: 'dem-input', type: 'password', value: item.webPassword, onChange: setItem('webPassword'), placeholder: isNew ? '留空则同管理面' : '留空保持不变', autoComplete: 'new-password' }),
+        rows.push(h(Field, { key: k('wp'), label: 'Web 密码', required: need(req.webPassword) && !webFallback, hint: isNew ? (webFallback ? '留空则同管理面' : undefined) : (item.hasWeb ? '已设置，留空保持不变' : (webFallback ? '留空则同管理面' : undefined)) },
+          h('input', { className: 'dem-input', type: 'password', value: item.webPassword, onChange: setItem('webPassword'), placeholder: isNew ? (webFallback ? '留空则同管理面' : '必填') : '留空保持不变', required: need(req.webPassword) && !webFallback, autoComplete: 'new-password' }),
           !isNew && item.hasWeb ? h('label', { className: 'dem-check' }, h('input', { type: 'checkbox', checked: !!item.clearWeb, disabled: !!item.webPassword, onChange: setItem('clearWeb') }), '清除自设密码，恢复为同管理面') : null));
         rows.push(h(Field, { key: k('bu'), label: '后端账号', hint: '默认 ' + settings.backendUsername },
           h('input', { className: 'dem-input', value: item.backendUsername, onChange: setItem('backendUsername'), placeholder: settings.backendUsername, autoComplete: 'off', spellCheck: false })));
-        rows.push(h(Field, { key: k('bp'), label: '后端密码', hint: isNew ? undefined : '留空：默认后端密码，否则同管理面 Web 密码' },
-          h('input', { className: 'dem-input', type: 'password', value: item.backendPassword, onChange: setItem('backendPassword'), placeholder: isNew ? '留空则同管理面 Web 密码' : '留空保持不变', autoComplete: 'new-password' }),
+        rows.push(h(Field, { key: k('bp'), label: '后端密码', required: need(req.backendPassword) && !backendFallback, hint: isNew ? (backendFallback ? '留空：默认后端密码，否则同管理面 Web 密码' : undefined) : '留空：默认后端密码，否则同管理面 Web 密码' },
+          h('input', { className: 'dem-input', type: 'password', value: item.backendPassword, onChange: setItem('backendPassword'), placeholder: isNew ? (backendFallback ? '留空则同管理面 Web 密码' : '必填') : '留空保持不变', required: need(req.backendPassword) && !backendFallback, autoComplete: 'new-password' }),
           !isNew && item.hasBackend ? h('label', { className: 'dem-check' }, h('input', { type: 'checkbox', checked: !!item.clearBackend, disabled: !!item.backendPassword, onChange: setItem('clearBackend') }), '清除自设密码，恢复默认') : null));
       } else {
         rows.push(h(Field, { key: k('host'), label: '主机地址', required: true, hint: 'IP 或域名，可带端口' },
           h('input', { className: 'dem-input', value: item.host, onChange: setItem('host'), placeholder: '192.168.1.53 / dns.internal.example.com', required: true, spellCheck: false })));
-        rows.push(h(Field, { key: k('port'), label: '端口', hint: 'SSH 22 / 远程桌面 3389 可省略' },
-          h('input', { className: 'dem-input', value: item.port, onChange: setItem('port', (v) => v.replace(/[^\d]/g, '')), placeholder: '例如 22', inputMode: 'numeric' })));
-        rows.push(h(Field, { key: k('access'), label: '登录方式', hint: '决定「登录命令」的格式' },
-          h('select', { className: 'dem-input', value: item.access, onChange: setItem('access') },
+        rows.push(h(Field, { key: k('port'), label: '端口', required: need(req.port), hint: req.port ? undefined : 'SSH 22 / 远程桌面 3389 可省略' },
+          h('input', { className: 'dem-input', value: item.port, onChange: setItem('port', (v) => v.replace(/[^\d]/g, '')), placeholder: '例如 22', inputMode: 'numeric', required: need(req.port) })));
+        rows.push(h(Field, { key: k('access'), label: '登录方式', required: need(req.access), hint: '决定「登录命令」的格式' },
+          h('select', { className: 'dem-input', value: item.access, onChange: setItem('access'), required: need(req.access) },
             Object.entries(SERVER_ACCESS_LABELS).map(([value, label]) => h('option', { key: value, value }, label)))));
-        rows.push(h(Field, { key: k('console'), label: 'Web 控制台地址', hint: '可选' },
-          h('input', { className: 'dem-input', type: 'url', value: item.consoleUrl, onChange: setItem('consoleUrl'), placeholder: 'https://host:8443', spellCheck: false })));
-        rows.push(h(Field, { key: k('service'), label: '服务说明' },
-          h('input', { className: 'dem-input', value: item.service, onChange: setItem('service'), placeholder: '例如 DNS / DHCP' })));
+        rows.push(h(Field, { key: k('console'), label: 'Web 控制台地址', required: need(req.consoleUrl), hint: req.consoleUrl ? undefined : '可选' },
+          h('input', { className: 'dem-input', type: 'url', value: item.consoleUrl, onChange: setItem('consoleUrl'), placeholder: 'https://host:8443', required: need(req.consoleUrl), spellCheck: false })));
+        rows.push(h(Field, { key: k('service'), label: '服务说明', required: need(req.service) },
+          h('input', { className: 'dem-input', value: item.service, onChange: setItem('service'), placeholder: '例如 DNS / DHCP', required: need(req.service) })));
         rows.push(h(Field, { key: k('user'), label: '系统账号', hint: '默认 ' + settings.serverUsername },
           h('input', { className: 'dem-input', value: item.serverUsername, onChange: setItem('serverUsername'), placeholder: settings.serverUsername, autoComplete: 'off', spellCheck: false })));
-        rows.push(h(Field, { key: k('pass'), label: '密码', hint: isNew ? '可选' : '留空保持不变' },
-          h('input', { className: 'dem-input', type: 'password', value: item.serverPassword, onChange: setItem('serverPassword'), placeholder: isNew ? '可选' : '留空保持不变', autoComplete: 'new-password' }),
+        rows.push(h(Field, { key: k('pass'), label: '密码', required: need(req.serverPassword) && !settings.hasDefaultServerPassword, hint: isNew ? (settings.hasDefaultServerPassword ? '留空则使用默认服务器密码' : (req.serverPassword ? undefined : '可选')) : '留空保持不变' },
+          h('input', { className: 'dem-input', type: 'password', value: item.serverPassword, onChange: setItem('serverPassword'), placeholder: isNew ? (settings.hasDefaultServerPassword ? '留空则使用默认服务器密码' : (req.serverPassword ? '必填' : '可选')) : '留空保持不变', required: need(req.serverPassword) && !settings.hasDefaultServerPassword, autoComplete: 'new-password' }),
           !isNew && item.hasServer ? h('label', { className: 'dem-check' }, h('input', { type: 'checkbox', checked: !!item.clearServer, disabled: !!item.serverPassword, onChange: setItem('clearServer') }), '清除自设密码，恢复默认') : null));
       }
       return rows;
@@ -870,13 +904,15 @@ textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;
       const editors = (form.components || []).map((item, index) => {
         const server = categoryOf(types, item) === 'server';
         const setItemProps = setItem(index);
+        // 管理面（已有自设 Web 密码）可为其他应用 / 系统类型提供继承密码
+        const inheritable = form.components.some((other, j) => j !== index && other.type === 'admin' && (!!other.webPassword || !!other.hasWeb));
         return h('div', { key: item.key, className: 'dem-comp-editor' },
           h('div', { className: 'dem-comp-editor-head' },
             h('span', { className: 'dem-dot ' + (DOT_CLASS[item.type] || 'dem-dot') }),
             h('select', { className: 'dem-input', value: item.type, onChange: changeType(index), 'aria-label': '内容类型' }, types.map((t) => h('option', { key: t.key, value: t.key }, t.label))),
             h('input', { className: 'dem-input dem-comp-editor-alias', value: item.name, onChange: setItemProps('name'), placeholder: '别名（可选），例如 华东业务面', autoComplete: 'off', spellCheck: false }),
             h('button', { type: 'button', className: 'dem-iconbtn dem-iconbtn-danger', title: '删除此内容', 'aria-label': '删除此内容', onClick: removeItem(index) }, h(Icon, { name: 'trash' }))),
-          h('div', { className: 'dem-form-grid' }, ComponentFields({ types, item, setItem: setItemProps, isNew, placeholder })));
+          h('div', { className: 'dem-form-grid' }, ComponentFields({ types, item, setItem: setItemProps, isNew, placeholder, inheritable })));
       });
       return h('form', { className: 'dem-card', onSubmit: submit, autoComplete: 'off' },
         h('h3', { className: 'dem-section-title' }, isNew ? '新建环境' : '编辑环境'),
@@ -895,7 +931,7 @@ textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;
             h('input', { className: 'dem-input', value: form.tags, onChange: set('tags'), placeholder: '例如 生产, 华东' })),
           h(Field, { label: '备注' },
             h('textarea', { className: 'dem-input', value: form.note, onChange: set('note'), placeholder: '部署信息、联系人、注意事项等', rows: 2 })),
-          h('div', { className: 'dem-form-section' }, '环境内容', h('span', { className: 'dem-badge dem-badge-muted' }, '可任意组合、同类型可多个'), h('span', { className: 'dem-muted', style: { fontWeight: 400 } }, '管理面 / 业务面没有必填项；服务器需填主机地址')),
+          h('div', { className: 'dem-form-section' }, '环境内容'),
           ...editors,
           h('div', { className: 'dem-add' },
             h('select', { className: 'dem-input', value: addType, onChange: (e) => setAddType(e.target.value), 'aria-label': '要添加的内容类型' }, types.map((t) => h('option', { key: t.key, value: t.key }, t.label))),
@@ -988,6 +1024,91 @@ textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;
       return h('div', { className: 'dem-stats' }, items.map(([label, n]) => h('div', { key: label, className: 'dem-stat' },
         h('div', { className: 'dem-stat-num' }, n), h('div', { className: 'dem-stat-label' }, label))));
     }
+    // ---------------------------------------------------------------------------
+    // 类型管理弹窗：新增 / 修改 / 删除环境内容类型，配置每个类型的必填项
+    // ---------------------------------------------------------------------------
+    const emptyTypeForm = () => ({ key: '', label: '', category: 'web', required: { ...DEFAULT_REQUIRED.web } });
+    const requiredLabels = (t) => (TYPE_FIELDS[t.category] || [])
+      .filter((field) => (t.required || DEFAULT_REQUIRED[t.category] || {})[field])
+      .map((field) => FIELD_LABELS[field]).join('、') || '无';
+    function TypesDialog({ types, onClose, onSaved }) {
+      const [editing, setEditing] = useState(null); // null | 'new' | 已有类型 key
+      const [form, setForm] = useState(emptyTypeForm);
+      const [confirmKey, setConfirmKey] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      useEffect(() => {
+        const onKey = (event) => { if (event.key === 'Escape') onClose(); };
+        document.addEventListener('keydown', onKey);
+        return () => document.removeEventListener('keydown', onKey);
+      }, [onClose]);
+      const startNew = () => { setForm(emptyTypeForm()); setEditing('new'); setError(''); };
+      const startEdit = (t) => () => { setForm({ key: t.key, label: t.label, category: t.category, required: { ...DEFAULT_REQUIRED[t.category], ...(t.required || {}) } }); setEditing(t.key); setError(''); };
+      const set = (key) => (event) => setForm((cur) => ({ ...cur, [key]: event.target.value }));
+      const setCategory = (event) => { const category = event.target.value; setForm((cur) => ({ ...cur, category, required: { ...DEFAULT_REQUIRED[category] } })); };
+      const toggle = (field) => (event) => setForm((cur) => ({ ...cur, required: { ...cur.required, [field]: event.target.checked } }));
+      const submit = async (event) => {
+        event.preventDefault();
+        if (busy) return;
+        setBusy(true); setError('');
+        try {
+          const body = { label: form.label.trim(), required: form.required };
+          if (editing === 'new') body.category = form.category;
+          const next = await saveType(form.key.trim(), body);
+          if (onSaved) await onSaved(next);
+          setEditing(null);
+        } catch (e) { setError(e.message || String(e)); } finally { setBusy(false); }
+      };
+      const remove = (t) => async () => {
+        if (confirmKey !== t.key) { setConfirmKey(t.key); return; }
+        setBusy(true); setError('');
+        try { const next = await deleteType(t.key); if (onSaved) await onSaved(next); setConfirmKey(null); }
+        catch (e) { setError(e.message || String(e)); setConfirmKey(null); } finally { setBusy(false); }
+      };
+      const list = types && types.length ? types : BUILTIN_TYPES;
+      const backdrop = (children) => h('div', { className: 'dem-dialog-backdrop', onClick: (e) => { if (e.target === e.currentTarget) onClose(); } },
+        h('div', { className: 'dem-dialog dem-dialog-types', role: 'dialog', 'aria-label': '类型管理' }, children));
+      if (editing) {
+        const isNewType = editing === 'new';
+        return backdrop([
+          h('div', { key: 'head', className: 'dem-dialog-head' }, h('div', { className: 'dem-dialog-title' }, isNewType ? '新增类型' : '修改类型'),
+            h('button', { type: 'button', className: 'dem-iconbtn', title: '返回列表', 'aria-label': '返回列表', onClick: () => setEditing(null) }, h(Icon, { name: 'close' }))),
+          error ? h('div', { key: 'error', className: 'dem-error', role: 'alert' }, error) : null,
+          h('form', { key: 'form', className: 'dem-type-editor', onSubmit: submit },
+            h('div', { className: 'dem-form-grid' },
+              h(Field, { label: '类型名称', required: true }, h('input', { className: 'dem-input', value: form.label, onChange: set('label'), placeholder: '例如 堡垒机、数据库', required: true })),
+              h(Field, { label: '标识', required: true, hint: isNewType ? '小写字母、数字、连字符，创建后不可修改' : '创建后不可修改' },
+                h('input', { className: 'dem-input', value: form.key, onChange: isNewType ? set('key') : () => {}, placeholder: '例如 bastion', required: true, disabled: !isNewType, spellCheck: false })),
+              h(Field, { label: '类别', required: true, hint: isNewType ? '应用 / 系统：地址 + Web / 后端账号；服务器：主机 + 系统账号' : '创建后不可修改' },
+                h('select', { className: 'dem-input', value: form.category, onChange: setCategory, disabled: !isNewType }, h('option', { value: 'web' }, '应用 / 系统'), h('option', { value: 'server' }, '服务器'))),
+              h(Field, { label: '必填项', span: true, hint: '勾选后，选择了该类型的环境内容必须填写对应字段' },
+                h('div', { className: 'dem-checks' }, TYPE_FIELDS[form.category].map((field) => h('label', { key: field, className: 'dem-check' },
+                  h('input', { type: 'checkbox', checked: field === 'host' ? true : !!form.required[field], disabled: field === 'host', onChange: toggle(field) }),
+                  FIELD_LABELS[field], field === 'host' ? '（固定）' : null))))),
+            h('div', { className: 'dem-form-actions' },
+              h('button', { type: 'button', className: 'dem-btn', disabled: busy, onClick: () => setEditing(null) }, '返回列表'),
+              h('button', { type: 'submit', className: 'dem-btn dem-btn-primary', disabled: busy }, busy ? '保存中…' : isNewType ? '创建类型' : '保存修改'))),
+        ]);
+      }
+      return backdrop([
+        h('div', { key: 'head', className: 'dem-dialog-head' }, h('div', { className: 'dem-dialog-title' }, '环境内容类型'),
+          h('button', { type: 'button', className: 'dem-iconbtn', title: '关闭', 'aria-label': '关闭', onClick: onClose }, h(Icon, { name: 'close' }))),
+        h('div', { key: 'sub', className: 'dem-muted', style: { fontSize: 12, marginBottom: 10 } }, '类型决定环境内容有哪些字段以及哪些必填。内置类型可改名、调整必填项；自定义类型可删除（仍被环境使用时不能删除）。'),
+        error ? h('div', { key: 'error', className: 'dem-error', role: 'alert' }, error) : null,
+        h('div', { key: 'list', className: 'dem-type-list' }, list.map((t) => h('div', { key: t.key, className: 'dem-type-row' },
+          h('span', { className: 'dem-dot ' + (DOT_CLASS[t.key] || (t.category === 'server' ? 'dem-dot-server' : 'dem-dot-business')) }),
+          h('div', { className: 'dem-type-main' },
+            h('div', { className: 'dem-type-name' }, t.label, t.builtin ? h('span', { className: 'dem-badge dem-badge-muted' }, '内置') : null, h('span', { className: 'dem-id' }, t.key)),
+            h('div', { className: 'dem-type-flags' }, CATEGORY_LABELS[t.category] || t.category, ' · 必填：', requiredLabels(t))),
+          h('div', { className: 'dem-type-actions' },
+            h('button', { type: 'button', className: 'dem-btn dem-btn-sm', onClick: startEdit(t) }, '编辑'),
+            t.builtin ? null : (confirmKey === t.key
+              ? [h('button', { key: 'yes', type: 'button', className: 'dem-btn dem-btn-sm dem-btn-danger', disabled: busy, onClick: remove(t) }, '确认删除'),
+                h('button', { key: 'no', type: 'button', className: 'dem-btn dem-btn-sm', onClick: () => setConfirmKey(null) }, '取消')]
+              : h('button', { type: 'button', className: 'dem-iconbtn dem-iconbtn-danger', title: '删除此类型', 'aria-label': '删除此类型', onClick: remove(t) }, h(Icon, { name: 'trash' }))))))),
+        h('div', { key: 'foot', className: 'dem-form-actions' }, h('button', { type: 'button', className: 'dem-btn dem-btn-primary', onClick: startNew }, h(Icon, { name: 'plus' }), '新增类型')),
+      ]);
+    }
     function EnvPage({ ctx }) {
       const [envs, setEnvs] = useState([]);
       const [settings, setSettings] = useState(DEFAULT_SETTINGS);
@@ -998,6 +1119,7 @@ textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;
       const [tag, setTag] = useState('');
       const [view, setView] = useState({ kind: 'list' });
       const [showSettings, setShowSettings] = useState(false);
+      const [showTypes, setShowTypes] = useState(false);
       const applyList = useCallback((result) => { setEnvs(result.envs); setSettings(result.settings); if (result.types && result.types.length) setTypes(result.types); }, []);
       const reload = useCallback(async () => {
         setLoading(true);
@@ -1023,7 +1145,10 @@ textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;
       const openInApp = (url) => jumpInAppFromPage(ctx, url);
       const openExternal = (url) => jump(ctx, url, true);
       const current = view.id ? envs.find((e) => e.id === view.id) : undefined;
-      const dialog = showSettings ? h(SettingsDialog, { settings, onClose: () => setShowSettings(false), onSaved: async () => { await reload(); } }) : null;
+      const dialog = [
+        showSettings ? h(SettingsDialog, { key: 'settings', settings, onClose: () => setShowSettings(false), onSaved: async () => { await reload(); } }) : null,
+        showTypes ? h(TypesDialog, { key: 'types', types, onClose: () => setShowTypes(false), onSaved: async (next) => { setTypes(next); } }) : null,
+      ];
       if (view.kind === 'new') {
         return h('div', { className: 'dem-page' }, h('div', { className: 'dem-page-inner' },
           h('button', { type: 'button', className: 'dem-back', onClick: () => setView({ kind: 'list' }) }, h(Icon, { name: 'back' }), '返回环境列表'),
@@ -1049,6 +1174,7 @@ textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;
               loading && !envs.length ? '正在加载…' : '共 ' + envs.length + ' 个环境' + (filtered.length !== envs.length ? '，筛选出 ' + filtered.length + ' 个' : ''),
               h('span', { className: 'dem-muted' }, '· 默认账号 Web ' + settings.webUsername + ' / 后端 ' + settings.backendUsername + ' / 服务器 ' + settings.serverUsername))),
           h('div', { className: 'dem-page-actions' },
+            h('button', { type: 'button', className: 'dem-btn', title: '环境内容类型', onClick: () => setShowTypes(true) }, h(Icon, { name: 'types' }), '类型管理'),
             h('button', { type: 'button', className: 'dem-btn', title: '默认账号', onClick: () => setShowSettings(true) }, h(Icon, { name: 'gear' }), '默认账号'),
             h('button', { type: 'button', className: 'dem-btn', disabled: loading, onClick: reload }, h(Icon, { name: 'refresh' }), '刷新'),
             h('button', { type: 'button', className: 'dem-btn dem-btn-primary', onClick: () => setView({ kind: 'new' }) }, h(Icon, { name: 'plus' }), '新建环境'))),
@@ -1071,7 +1197,7 @@ textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;
               : h('div', null,
                 h(Stats, { envs: filtered, types }),
                 h('div', { className: 'dem-grid' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload })))),
-        h('div', { className: 'dem-hint' }, '环境由若干「内容」组成（管理面 / 业务面 / 租户面 / 服务器，可任意组合、同类型可多个，可通过插件配置扩展类型）；管理面 / 业务面没有必填项，服务器需填主机地址。账号规则：Web 账号默认 ' + settings.webUsername + '，后端账号默认 ' + settings.backendUsername + '，服务器系统账号默认 ' + settings.serverUsername + '；Web 密码留空时同管理面，后端密码留空时取默认后端密码、否则同管理面 Web 密码；服务器密码留空时取默认服务器密码。地址栏：↗ 系统浏览器打开，⊡ 应用内打开，⧉ 复制；服务器 ⧉ 复制登录命令。密码保存在 DSH 凭据库中，仅点击「显示」或「复制」时读取。对话中可用 /env 或 env_* 工具查询与修改。')), dialog);
+        h('div', { className: 'dem-hint' }, '环境由若干「内容」组成（管理面 / 业务面 / 租户面 / 服务器，可任意组合、同类型可多个）；每个类型的必填项在「类型管理」中配置，内置默认：管理面 / 业务面 / 租户面需填地址与 Web 账号密码，服务器需填主机地址。账号规则：Web 账号默认 ' + settings.webUsername + '，后端账号默认 ' + settings.backendUsername + '，服务器系统账号默认 ' + settings.serverUsername + '；Web 密码留空时同管理面，后端密码留空时取默认后端密码、否则同管理面 Web 密码；服务器密码留空时取默认服务器密码。地址栏：↗ 系统浏览器打开，⊡ 应用内打开，⧉ 复制；服务器 ⧉ 复制登录命令。密码保存在 DSH 凭据库中，仅点击「显示」或「复制」时读取。对话中可用 /env 或 env_* 工具查询与修改。')), dialog);
     }
     function EnvPanel({ ctx }) {
       const [envs, setEnvs] = useState([]);
@@ -1122,7 +1248,7 @@ textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;
     // ---------------------------------------------------------------------------
     return {
       inject: ['slots', 'layout'],
-      __internals: { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, VersionTimeline, SettingsDialog, AccountSummary, Stats, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, BUILTIN_TYPES, SERVER_ACCESS_LABELS },
+      __internals: { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, VersionTimeline, SettingsDialog, TypesDialog, AccountSummary, Stats, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, requiredOf, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, saveType, deleteType, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES, SERVER_ACCESS_LABELS },
       apply(ctx) {
         const effect = (label, fn) => ctx.effect(() => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {}; }, label);
         effect('env-manager: 样式', () => {

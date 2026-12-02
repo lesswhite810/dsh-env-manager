@@ -39,6 +39,7 @@ export const Config = Schema ? Schema.object({
     key: Schema.string().description('类型标识：小写字母开头，仅含小写字母、数字、连字符，例如 bastion'),
     label: Schema.string().description('显示名称，例如 堡垒机'),
     category: Schema.string().description('类别：web = 地址 + Web 登录 / 后端账号；server = 主机 + 系统账号').default('web'),
+    required: Schema.dict(Schema.boolean()).description('必填项开关，例如 { url: true, webPassword: true }；可在插件「类型管理」中继续调整').default({}),
   })).description('扩展的环境内容类型（内置：管理面 admin、业务面 business、租户面 tenant、服务器 server）').default([]),
 }) : undefined
 
@@ -52,13 +53,30 @@ const MAX_HISTORY = 50
 const MAX_COMPONENTS = 64
 const MAX_BODY_BYTES = 1024 * 1024
 
+export const BUILTIN_TYPE_KEYS = ['admin', 'business', 'tenant', 'server']
+/** 每个类别可配置「必填」的字段（host 对服务器始终必填，不提供开关） */
+export const TYPE_FIELDS = Object.freeze({
+  web: Object.freeze(['url', 'webUsername', 'webPassword', 'backendUsername', 'backendPassword']),
+  server: Object.freeze(['port', 'access', 'consoleUrl', 'service', 'serverUsername', 'serverPassword']),
+})
+export const ALL_TYPE_FIELDS = Object.freeze([...TYPE_FIELDS.web, 'host', ...TYPE_FIELDS.server])
+export const FIELD_LABELS = Object.freeze({
+  url: '地址', webUsername: 'Web 账号', webPassword: 'Web 密码', backendUsername: '后端账号', backendPassword: '后端密码',
+  host: '主机地址', port: '端口', access: '登录方式', consoleUrl: 'Web 控制台地址', service: '服务说明', serverUsername: '系统账号', serverPassword: '密码',
+})
+/** 内置类型的默认必填项：管理面 / 业务面 / 租户面 = 地址 + Web 账号 + Web 密码；服务器 = 主机地址 */
+export const DEFAULT_REQUIRED = Object.freeze({
+  web: Object.freeze({ url: true, webUsername: true, webPassword: true }),
+  server: Object.freeze({ host: true }),
+})
 export const BUILTIN_TYPES = Object.freeze([
-  Object.freeze({ key: 'admin', label: '管理面', category: 'web' }),
-  Object.freeze({ key: 'business', label: '业务面', category: 'web' }),
-  Object.freeze({ key: 'tenant', label: '租户面', category: 'web' }),
-  Object.freeze({ key: 'server', label: '服务器', category: 'server' }),
+  Object.freeze({ key: 'admin', label: '管理面', category: 'web', required: DEFAULT_REQUIRED.web }),
+  Object.freeze({ key: 'business', label: '业务面', category: 'web', required: DEFAULT_REQUIRED.web }),
+  Object.freeze({ key: 'tenant', label: '租户面', category: 'web', required: DEFAULT_REQUIRED.web }),
+  Object.freeze({ key: 'server', label: '服务器', category: 'server', required: DEFAULT_REQUIRED.server }),
 ])
 export const CATEGORIES = ['web', 'server']
+export const CATEGORY_LABELS = Object.freeze({ web: '应用 / 系统（地址 + Web 登录 + 后端账号）', server: '服务器（主机 + 系统账号）' })
 export const SERVER_ACCESS_KEYS = ['ssh', 'rdp', 'web', 'other']
 export const SERVER_ACCESS_LABELS = { ssh: 'SSH', rdp: '远程桌面', web: 'Web 控制台', other: '其他' }
 export const DEFAULT_SETTINGS = Object.freeze({ webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' })
@@ -117,20 +135,55 @@ export const settingsSchema = z.object({
   serverUsername: z.string().min(1).optional(),
 }).strict()
 
+/** 环境内容类型（内置类型的必填项 / 名称可改；自定义类型可增删） */
+export const typeSchema = z.object({
+  key: z.string().regex(ID_RE),
+  label: z.string().min(1),
+  category: z.enum(['web', 'server']),
+  required: z.object(Object.fromEntries(ALL_TYPE_FIELDS.map((field) => [field, z.boolean().optional()]))).optional(),
+}).strict()
+
 export const envDomain = defineDomain({
   name: 'envmanager',
-  version: 4,
-  compatibleVersions: [1, 2, 3],
-  tables: { envs: domainTable(storedEnvSchema), settings: domainTable(settingsSchema) },
+  version: 5,
+  compatibleVersions: [1, 2, 3, 4],
+  tables: { envs: domainTable(storedEnvSchema), settings: domainTable(settingsSchema), types: domainTable(typeSchema) },
 })
 
 // ---------------------------------------------------------------------------
 // 类型注册表
 // ---------------------------------------------------------------------------
-/** 内置类型 + 插件配置中的扩展类型（key 唯一） */
-export function resolveTypes(extra) {
-  const types = BUILTIN_TYPES.map((t) => ({ ...t }))
+/** 只保留该类别有效的必填开关（服务器的主机地址始终必填） */
+export function normalizeRequired(category, required) {
+  const source = required && typeof required === 'object' ? required : {}
+  const fields = TYPE_FIELDS[category] || TYPE_FIELDS.web
+  const out = {}
+  for (const field of fields) if (source[field] === true) out[field] = true
+  if (category === 'server') out.host = true
+  return out
+}
+
+/** 解析类型列表：内置类型（可用已保存的行覆盖名称 / 必填项）+ 已保存的自定义类型 + 插件配置的扩展类型（仅在尚未存在时补入） */
+export function resolveTypes(extra, stored = []) {
+  const source = Array.isArray(stored) ? stored : stored && typeof stored[Symbol.iterator] === 'function' ? Array.from(stored) : []
+  const rows = source.filter((row) => row && typeof row === 'object')
+  const rowOf = (key) => rows.find((row) => row.key === key)
+  const types = BUILTIN_TYPES.map((builtin) => {
+    const row = rowOf(builtin.key)
+    const label = row && typeof row.label === 'string' && row.label.trim() ? row.label.trim() : builtin.label
+    return { key: builtin.key, label, category: builtin.category, builtin: true, required: { ...normalizeRequired(builtin.category, row?.required && typeof row.required === 'object' ? row.required : builtin.required) } }
+  })
   const seen = new Set(types.map((t) => t.key))
+  for (const row of rows) {
+    const key = String(row.key ?? '').trim()
+    if (seen.has(key)) continue
+    if (!ID_RE.test(key) || key.length > MAX_ID_LENGTH) throw new EnvError('env/invalid-type', `已保存的类型标识 "${key}" 不合法：需以小写字母开头，仅含小写字母、数字、连字符。`)
+    const label = String(row.label ?? '').trim()
+    if (!label) throw new EnvError('env/invalid-type', `类型 "${key}" 缺少显示名称。`)
+    const category = row.category === 'server' ? 'server' : 'web'
+    types.push({ key, label, category, builtin: false, required: { ...normalizeRequired(category, row.required) } })
+    seen.add(key)
+  }
   const list = Array.isArray(extra) ? extra : []
   list.forEach((raw, index) => {
     const item = raw && typeof raw === 'object' ? raw : {}
@@ -143,14 +196,15 @@ export function resolveTypes(extra) {
     }
     if (!label) throw new EnvError('env/invalid-type', `extraTypes[${index}]（${key}）缺少显示名称 label。`)
     if (!CATEGORIES.includes(category)) throw new EnvError('env/invalid-type', `extraTypes[${index}]（${key}）的 category "${category}" 无效，只能是 web 或 server。`)
-    if (seen.has(key)) throw new EnvError('env/invalid-type', `extraTypes[${index}] 的 key "${key}" 与内置类型或其他扩展类型重复。`)
+    if (BUILTIN_TYPE_KEYS.includes(key)) throw new EnvError('env/invalid-type', `extraTypes[${index}] 的 key "${key}" 与内置类型重复。`)
+    if (seen.has(key)) return
     seen.add(key)
-    types.push({ key, label, category, builtin: false })
+    types.push({ key, label, category, builtin: false, required: { ...normalizeRequired(category, item.required) } })
   })
   return types
 }
 
-const typesView = (types) => types.map((t) => ({ key: t.key, label: t.label, category: t.category, builtin: t.builtin !== false }))
+const typesView = (types) => types.map((t) => ({ key: t.key, label: t.label, category: t.category, builtin: t.builtin !== false, required: { ...normalizeRequired(t.category, t.required) } }))
 
 // ---------------------------------------------------------------------------
 // 纯函数
@@ -290,9 +344,11 @@ export function computeComponents(prevList, inputList, types = BUILTIN_TYPES) {
     const keepFields = existing && categoryOf(existing) === def.category
     const base = existing ? (keepFields ? existing : { name: existing.name }) : {}
     const c = { key, type, name: pickOptional(item.name, base.name) }
+    const required = normalizeRequired(def.category, def.required)
+    const title = `「${def.label}」${c.name ? `「${c.name}」` : ''}`
     if (def.category === 'server') {
       const hostRaw = item.host === undefined ? base.host : cleanOptional(item.host)
-      if (!hostRaw) throw new EnvError('env/missing-field', `环境内容 "${key}" 是服务器类型，必须填写主机地址（host），或把它的类型改为管理面 / 业务面。`)
+      if (!hostRaw) throw new EnvError('env/missing-field', `${title} 必须填写主机地址（host）。`)
       const normalized = normalizeHost(hostRaw)
       const consoleUrl = pickOptional(item.consoleUrl, base.consoleUrl)
       if (consoleUrl && !isHttpUrl(consoleUrl)) throw new EnvError('env/invalid-url', `Web 控制台地址 "${consoleUrl}" 必须是 http(s) 地址。`)
@@ -304,9 +360,13 @@ export function computeComponents(prevList, inputList, types = BUILTIN_TYPES) {
       c.consoleUrl = consoleUrl
       c.service = pickOptional(item.service, base.service)
       c.serverUsername = pickOptional(item.serverUsername, base.serverUsername)
+      if (required.port && !c.port) throw new EnvError('env/missing-field', `${title} 必须填写端口（port）。`)
+      if (required.consoleUrl && !c.consoleUrl) throw new EnvError('env/missing-field', `${title} 必须填写 Web 控制台地址（consoleUrl）。`)
+      if (required.service && !c.service) throw new EnvError('env/missing-field', `${title} 必须填写服务说明（service）。`)
     } else {
       const url = pickOptional(item.url, base.url)
       if (url && !isHttpUrl(url)) throw new EnvError('env/invalid-url', `地址 "${url}" 必须是 http(s) 地址。`)
+      if (required.url && !url) throw new EnvError('env/missing-field', `${title} 必须填写地址（url）。`)
       c.url = url
       c.webUsername = pickOptional(item.webUsername, base.webUsername)
       c.backendUsername = pickOptional(item.backendUsername, base.backendUsername)
@@ -314,6 +374,24 @@ export function computeComponents(prevList, inputList, types = BUILTIN_TYPES) {
     components.push(componentSchema.parse(compact(c)))
   }
   return { components, keyMap, inputKeys }
+}
+
+/** 校验密码类必填项：按生效结果判断（自设、继承管理面或默认密码均可），不通过时抛 env/missing-field */
+export function assertRequiredPasswords(env, accounts, types = BUILTIN_TYPES) {
+  const known = new Map(types.map((t) => [t.key, t]))
+  for (const c of env.components || []) {
+    const def = known.get(c.type)
+    if (!def) continue
+    const required = normalizeRequired(def.category, def.required)
+    const acc = accounts[c.key] || {}
+    const title = `「${def.label}」${c.name ? `「${c.name}」` : ''}`
+    if (def.category === 'server') {
+      if (required.serverPassword && !(acc.server && acc.server.hasPassword)) throw new EnvError('env/missing-field', `${title} 必须设置密码（serverPassword，或先设置默认服务器密码）。`)
+      continue
+    }
+    if (required.webPassword && !(acc.web && acc.web.hasPassword)) throw new EnvError('env/missing-field', `${title} 必须设置 Web 密码（webPassword）；业务面 / 租户面也可先为管理面设置 Web 密码后自动继承。`)
+    if (required.backendPassword && !(acc.backend && acc.backend.hasPassword)) throw new EnvError('env/missing-field', `${title} 必须设置后端密码（backendPassword，或先设置默认后端密码）。`)
+  }
 }
 
 /** 旧版记录（v1 ~ v3：业务面 / 管理面 / 租户面字段，或 kind = server）迁移为组件列表 */
@@ -550,13 +628,26 @@ export function accountsOf(view) {
 // ---------------------------------------------------------------------------
 // 存储
 // ---------------------------------------------------------------------------
-export function createStore(ctx, types = [...BUILTIN_TYPES]) {
+export function createStore(ctx, types = [...BUILTIN_TYPES], extra = []) {
   let domainPromise
   let disposed = false
+  let currentTypes = types
+  const seed = Array.isArray(extra) ? extra : []
   ctx.effect(() => () => { disposed = true }, 'env-manager: store')
 
   const secretsKey = (id) => credentialKey(CREDENTIAL_SCOPE, id)
   const defaultsKey = () => credentialKey(CREDENTIAL_SCOPE, DEFAULTS_KEY)
+
+  /** 用已保存的类型行刷新类型列表（内置项可被覆盖名称 / 必填项） */
+  const refreshTypes = (rows) => {
+    try {
+      currentTypes = resolveTypes(seed, rows)
+    } catch (error) {
+      console.error('[env-manager] 已保存的类型数据无效，暂用默认类型：%s', error?.message || error)
+      currentTypes = resolveTypes(seed)
+    }
+    return currentTypes
+  }
 
   async function domain() {
     if (!domainPromise) {
@@ -567,6 +658,8 @@ export function createStore(ctx, types = [...BUILTIN_TYPES]) {
           throw new EnvError('env/disposed', '环境管理插件已卸载。', 503)
         }
         ctx.effect(() => () => opened.close(), 'env-manager: close domain')
+        const t = opened.table('types')
+        refreshTypes(Array.from(t.keys(), (key) => t.get(key)))
         return opened
       })().catch((error) => {
         domainPromise = undefined
@@ -579,6 +672,50 @@ export function createStore(ctx, types = [...BUILTIN_TYPES]) {
   async function table(name) {
     const d = await domain()
     return d.table(name)
+  }
+
+  /** 新增或修改类型：内置类型可改名称与必填项；自定义类型创建后类别不可改 */
+  async function saveType(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new EnvError('env/invalid-input', '类型必须是对象。')
+    await domain()
+    const key = String(input.key ?? '').trim()
+    const existing = currentTypes.find((t) => t.key === key)
+    if (!ID_RE.test(key) || key.length > MAX_ID_LENGTH) throw new EnvError('env/invalid-type', `类型标识 "${key}" 不合法：需以小写字母开头，仅含小写字母、数字、连字符。`)
+    const label = pickString(input.label, existing?.label)
+    if (!label) throw new EnvError('env/invalid-type', `类型 "${key}" 缺少显示名称。`)
+    let category = existing?.category
+    if (input.category !== undefined && String(input.category).trim() !== '') {
+      const requested = String(input.category).trim()
+      if (!CATEGORIES.includes(requested)) throw new EnvError('env/invalid-type', `类型 "${key}" 的类别 "${requested}" 无效，只能是 web 或 server。`)
+      if (existing && requested !== existing.category) throw new EnvError('env/invalid-type', `类型 "${key}" 的类别创建后不能修改（当前 ${existing.category}）。`)
+      category = requested
+    }
+    if (!category) category = 'web'
+    // 必填项：HTTP 传 required 对象；工具传 requireXxx 平铺布尔；未提及的保持原值
+    const flags = input.required && typeof input.required === 'object' && !Array.isArray(input.required)
+      ? input.required
+      : Object.fromEntries(Object.entries(input).filter(([name, value]) => /^require[A-Z]/.test(name) && typeof value === 'boolean').map(([name, value]) => [name[7].toLowerCase() + name.slice(8), value]))
+    const required = normalizeRequired(category, { ...(existing?.required || DEFAULT_REQUIRED[category]), ...flags })
+    const t = await table('types')
+    await t.put(key, typeSchema.parse({ key, label, category, required }))
+    refreshTypes(Array.from(t.keys(), (k) => t.get(k)))
+    return typesView(currentTypes)
+  }
+
+  /** 删除自定义类型（内置类型不可删；仍有环境在用时拒绝） */
+  async function deleteType(rawKey) {
+    await domain()
+    const key = String(rawKey ?? '').trim()
+    const def = currentTypes.find((t) => t.key === key)
+    if (!def) throw new EnvError('env/unknown-type', `类型 "${key}" 不存在。`, 404)
+    if (def.builtin) throw new EnvError('env/type-builtin', `内置类型「${def.label}」不能删除；可以修改它的名称或必填项。`)
+    const t = await table('envs')
+    const users = Array.from(t.keys(), (k) => t.get(k)).filter((raw) => raw && Array.isArray(raw.components) && raw.components.some((c) => c && c.type === key)).map((raw) => raw.id)
+    if (users.length) throw new EnvError('env/type-in-use', `类型「${def.label}」正被 ${users.length} 个环境使用（${users.join('、')}），请先修改或删除这些环境中的对应内容。`, 409)
+    const tt = await table('types')
+    await tt.delete(key)
+    refreshTypes(Array.from(tt.keys(), (k) => tt.get(k)))
+    return typesView(currentTypes)
   }
 
   async function readSecrets(id) {
@@ -654,7 +791,7 @@ export function createStore(ctx, types = [...BUILTIN_TYPES]) {
     return viewSettings()
   }
 
-  const loadEnv = (raw) => migrateEnv(raw, types)
+  const loadEnv = (raw) => migrateEnv(raw, currentTypes)
 
   async function resolveId(raw) {
     const t = await table('envs')
@@ -674,7 +811,7 @@ export function createStore(ctx, types = [...BUILTIN_TYPES]) {
 
   async function context() {
     const [settings, defaults] = await Promise.all([getSettings(), readDefaults()])
-    return { settings, defaults, types }
+    return { settings, defaults, types: currentTypes }
   }
 
   async function list({ reveal = false } = {}) {
@@ -687,13 +824,13 @@ export function createStore(ctx, types = [...BUILTIN_TYPES]) {
     }
     envs.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id))
     const result = []
-    for (const env of envs) result.push(viewOf(env, await readSecrets(env.id), ctxInfo.settings, ctxInfo.defaults, reveal, types))
+    for (const env of envs) result.push(viewOf(env, await readSecrets(env.id), ctxInfo.settings, ctxInfo.defaults, reveal, currentTypes))
     return result
   }
 
   async function get(rawId, { reveal = false } = {}) {
     const [env, ctxInfo] = await Promise.all([currentEnv(rawId), context()])
-    return viewOf(env, await readSecrets(env.id), ctxInfo.settings, ctxInfo.defaults, reveal, types)
+    return viewOf(env, await readSecrets(env.id), ctxInfo.settings, ctxInfo.defaults, reveal, currentTypes)
   }
 
   /** 生效账号（含明文密码与来源），供 --reveal / GET secrets。 */
@@ -703,15 +840,16 @@ export function createStore(ctx, types = [...BUILTIN_TYPES]) {
 
   async function persist(current, input) {
     const t = await table('envs')
-    const { env, keyMap, inputKeys } = computeNextEnv(current, input, types)
+    const { env, keyMap, inputKeys } = computeNextEnv(current, input, currentTypes)
     const id = env.id
     const prevSecrets = current ? await readSecrets(id) : { components: {} }
     const nextSecrets = computeNextSecrets(prevSecrets, env.components, keyMap, inputKeys, input.components)
+    const ctxInfo = await context()
+    if (input.components !== undefined) assertRequiredPasswords(env, resolveAccounts(env, nextSecrets, ctxInfo.settings, ctxInfo.defaults, false, currentTypes), currentTypes)
     // 先写密码再写记录：中断时最多留下一条无记录的凭据（无害），不会出现「记录存在但密码缺失」
     await writeSecrets(id, nextSecrets)
     await t.put(id, env)
-    const ctxInfo = await context()
-    return { env: viewOf(env, await readSecrets(id), ctxInfo.settings, ctxInfo.defaults, false, types), created: current === undefined, ...ctxInfo }
+    return { env: viewOf(env, await readSecrets(id), ctxInfo.settings, ctxInfo.defaults, false, currentTypes), created: current === undefined, ...ctxInfo }
   }
 
   /** 新建或整体更新环境；input.id 与 current.id 必须一致 */
@@ -756,9 +894,10 @@ export function createStore(ctx, types = [...BUILTIN_TYPES]) {
 
   return {
     ready: () => domain(),
-    types: () => typesView(types),
+    types: () => typesView(currentTypes),
     list, get, secrets, save, setComponent, removeComponent, remove,
     getSettings, viewSettings, saveSettings,
+    saveType, deleteType,
   }
 }
 
@@ -872,11 +1011,11 @@ function registerTools(ctx, store) {
 
   register({
     name: 'env_component_set',
-    description: '新增或更新环境中的一个内容。类型 type：admin 管理面 / business 业务面 / tenant 租户面（填 url、webUsername、webPassword、backendUsername、backendPassword），server 服务器（填 host、port、access=ssh|rdp|web|other、consoleUrl、service、serverUsername、serverPassword）。不带 key = 新增（自动编号）；带 key = 更新，省略字段保持不变，空字符串 = 清除。管理面 / 业务面没有必填项，只有填写的内容做格式校验；服务器必须填 host。改类型时跨类别会清空原字段，密码随之迁移。',
+    description: '新增或更新环境中的一个内容。类型 type 见 env_types：admin 管理面 / business 业务面 / tenant 租户面（填 url、webUsername、webPassword、backendUsername、backendPassword），server 服务器（填 host、port、access=ssh|rdp|web|other、consoleUrl、service、serverUsername、serverPassword），以及自定义类型。不带 key = 新增（自动编号）；带 key = 更新，省略字段保持不变，空字符串 = 清除。必填项由类型配置决定（内置：管理面 / 业务面 / 租户面需地址与 Web 密码，服务器需主机地址）。改类型时跨类别会清空原字段，密码随之迁移。',
     parameters: {
       id: { ...ID_PARAM, required: true },
       key: str('要更新的内容标识；新增时省略'),
-      type: str('内容类型', { enum: [...BUILTIN_TYPES.map((t) => t.key)] }),
+      type: str('内容类型 key，可用类型见 env_types'),
       name: str('内容别名（可选），例如 华东业务面'),
       url: str('web 类：访问地址（http(s)）'),
       webUsername: str('web 类：Web 登录账号（空 = 默认账号）'),
@@ -908,6 +1047,55 @@ function registerTools(ctx, store) {
     async execute(args) {
       const result = await store.removeComponent(args.id, args.key)
       return toJson({ env: result.env })
+    },
+  })
+
+  register({
+    name: 'env_types',
+    description: '查看环境内容类型（内置 管理面 / 业务面 / 租户面 / 服务器 + 自定义类型）及每种类型的类别与必填项。',
+    parameters: {},
+    output: textOutput,
+    isConcurrencySafe: () => true,
+    presentCall: () => ({ card: 'generic', title: '查看环境内容类型', kind: 'read' }),
+    async execute() {
+      return toJson({ types: store.types() })
+    },
+  })
+
+  register({
+    name: 'env_type_set',
+    description: '新增或修改环境内容类型。内置类型可改名称与必填项（不能改类别、不能删）；自定义类型可新增，category=web（地址 + Web 登录 + 后端账号）或 server（主机 + 系统账号）。必填项用 requireXxx 布尔设置，未提及的保持不变；服务器的主机地址始终必填。',
+    parameters: {
+      key: { type: 'string', required: true, description: '类型标识（小写字母开头，小写字母 / 数字 / 连字符），例如 bastion' },
+      label: str('显示名称，例如 堡垒机'),
+      category: str('类别（新建后不可修改）', { enum: [...CATEGORIES] }),
+      requireUrl: { type: 'boolean', description: 'web 类：地址必填' },
+      requireWebUsername: { type: 'boolean', description: 'web 类：Web 账号必填（有默认账号时始终满足）' },
+      requireWebPassword: { type: 'boolean', description: 'web 类：Web 密码必填（可继承管理面密码）' },
+      requireBackendUsername: { type: 'boolean', description: 'web 类：后端账号必填（有默认账号时始终满足）' },
+      requireBackendPassword: { type: 'boolean', description: 'web 类：后端密码必填（可用默认后端密码）' },
+      requirePort: { type: 'boolean', description: 'server 类：端口必填' },
+      requireAccess: { type: 'boolean', description: 'server 类：登录方式必填（始终有默认值）' },
+      requireConsoleUrl: { type: 'boolean', description: 'server 类：Web 控制台地址必填' },
+      requireService: { type: 'boolean', description: 'server 类：服务说明必填' },
+      requireServerUsername: { type: 'boolean', description: 'server 类：系统账号必填（有默认账号时始终满足）' },
+      requireServerPassword: { type: 'boolean', description: 'server 类：密码必填（可用默认服务器密码）' },
+    },
+    output: textOutput,
+    presentCall: (args) => ({ card: 'generic', title: `${args.label && args.category ? '新增' : '修改'}环境内容类型 ${args.key}`, kind: 'other' }),
+    async execute(args) {
+      return toJson({ types: await store.saveType(args) })
+    },
+  })
+
+  register({
+    name: 'env_type_delete',
+    description: '删除自定义环境内容类型。内置类型不能删除；仍有环境使用该类型时拒绝（env/type-in-use）。',
+    parameters: { key: { type: 'string', required: true, description: '要删除的类型标识' } },
+    output: textOutput,
+    presentCall: (args) => ({ card: 'generic', title: `删除环境内容类型 ${args.key}`, kind: 'other' }),
+    async execute(args) {
+      return toJson({ types: await store.deleteType(args.key) })
     },
   })
 
@@ -1135,10 +1323,16 @@ function registerRoutes(ctx, store) {
       if (pathname.startsWith(API_PREFIX)) pathname = pathname.slice(API_PREFIX.length)
       const segments = pathname.split('/').filter(Boolean).map((segment) => decodeURIComponent(segment))
       const method = (request.method ?? 'GET').toUpperCase()
+      await store.ready()
       const types = store.types()
       const ok = (result) => json(200, { ok: true, result })
 
       if (segments[0] === 'types' && segments.length === 1 && method === 'GET') return ok({ types })
+      if (segments[0] === 'types' && segments.length === 2 && method === 'POST') {
+        const body = await readJsonBody(request)
+        return ok({ types: await store.saveType({ ...(body && typeof body === 'object' && !Array.isArray(body) ? body : {}), key: segments[1] }) })
+      }
+      if (segments[0] === 'types' && segments.length === 2 && method === 'DELETE') return ok({ types: await store.deleteType(segments[1]) })
       if (segments[0] === 'settings' && segments.length === 1 && method === 'GET') return ok({ settings: await store.viewSettings() })
       if (segments[0] === 'settings' && segments.length === 1 && method === 'POST') return ok({ settings: await store.saveSettings(await readJsonBody(request)) })
       if (segments[0] !== 'envs') throw new EnvError('env/not-found', `未知接口：${method} ${url.pathname}`, 404)
@@ -1175,13 +1369,15 @@ function registerRoutes(ctx, store) {
 
 export function apply(ctx, config) {
   let types
+  let extra = config?.extraTypes
   try {
-    types = resolveTypes(config?.extraTypes)
+    types = resolveTypes(extra)
   } catch (error) {
     console.error('[env-manager] 插件配置 extraTypes 无效：%s', error?.message || error)
     types = resolveTypes([])
+    extra = []
   }
-  const store = createStore(ctx, types)
+  const store = createStore(ctx, types, extra)
   registerTools(ctx, store)
   ctx.inject(['webServer'], (scoped) => registerRoutes(scoped, store))
   ctx.inject(['commands'], (scoped) => registerCommand(scoped, store))

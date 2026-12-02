@@ -2,17 +2,17 @@
 
 DeepSeek Harness（DSH）插件：在对话和图形界面里统一管理「环境」——每个环境由环境信息 + 任意多个**环境内容**组成。内置 4 种内容类型：
 
-| 类型 | 类别 | 字段 | 账号 |
-| --- | --- | --- | --- |
-| 管理面 `admin` | web | 地址（可选） | Web 登录 + 后端账号 |
-| 业务面 `business` | web | 地址（可选） | Web 登录 + 后端账号 |
-| 租户面 `tenant` | web | 地址（可选） | Web 登录 + 后端账号 |
-| 服务器 `server` | server | 主机地址（必填）、端口、登录方式（SSH / 远程桌面 / Web 控制台 / 其他）、Web 控制台地址、服务说明 | 系统账号 |
+| 类型 | 类别 | 必填项（可配置） | 其他字段 | 账号 |
+| --- | --- | --- | --- | --- |
+| 管理面 `admin` | web | 地址、Web 账号、Web 密码 | — | Web 登录 + 后端账号 |
+| 业务面 `business` | web | 地址、Web 账号、Web 密码 | — | Web 登录 + 后端账号 |
+| 租户面 `tenant` | web | 地址、Web 账号、Web 密码 | — | Web 登录 + 后端账号 |
+| 服务器 `server` | server | 主机地址（固定） | 端口、登录方式（SSH / 远程桌面 / Web 控制台 / 其他）、Web 控制台地址、服务说明 | 系统账号 |
 
 - 同一环境里可任意组合、同类型可多个（例如两个业务面，可加别名区分）。
 - 新建环境默认只带一个「服务器」内容，可改成管理面 / 业务面，也可继续添加。
-- 管理面 / 业务面没有必填项（地址留空也可保存，填了则必须是 http(s)）。
-- 类型可扩展：通过插件配置 `extraTypes` 追加自定义类型（见下文）。
+- **必填项由类型决定，且可以配置**：页面上「类型管理」里可新增 / 删除类型、勾选每个类型的必填项（地址、Web 账号、Web 密码、后端账号、后端密码 / 端口、登录方式、Web 控制台地址、服务说明、系统账号、密码）。密码类必填项按「解析后是否存在」判断——业务面 / 租户面的 Web 密码留空时若能继承管理面的 Web 密码，视为满足。
+- 类型既可在界面里管理，也可通过插件配置 `extraTypes` 预置（见下文）。
 
 ## 安装
 
@@ -40,9 +40,18 @@ DeepSeek Harness（DSH）插件：在对话和图形界面里统一管理「环�
 
 默认值都可在「默认账号」对话框（页面右上齿轮）修改：Web 账号 / 后端账号 / 服务器账号、默认后端密码、默认服务器密码。密码显示处会标注来源：`同管理面` / `默认` / `未设置`。
 
+## 类型管理
+
+页面右上「类型管理」：
+
+- 列表显示所有类型（名称、标识、类别、必填项、内置 / 自定义）。
+- **新增类型**：名称 + 标识（小写字母 / 数字 / 连字符，创建后不可改）+ 类别（`web` = 地址 + Web 登录 + 后端账号；`server` = 主机 + 系统账号，创建后不可改）+ 必填项。新类型默认继承同类别的内置必填项。
+- **修改**：内置类型可改名称和必填项，不可删除；自定义类型全部可改。
+- **删除**：仅自定义类型；若仍有环境在用会拒绝并列出这些环境，先改掉它们再删。
+
 ## 图形界面
 
-- **整页**：卡片列表（每个环境一张卡，每行一个内容：类型标签、地址或主机、Web / 后端账号摘要），搜索、按类型筛选、统计；详情页（每个内容的地址与账号、显示 / 复制密码、版本历史、备注）；编辑表单（环境信息 + 环境内容列表，每项可选类型、填字段、删除，「添加内容」追加）。
+- **整页**：卡片列表（每个环境一张卡，每行一个内容：类型标签、地址或主机、Web / 后端账号摘要），搜索、按类型筛选、统计；详情页（每个内容的地址与账号、显示 / 复制密码、版本历史、备注）；编辑表单（环境信息 + 环境内容列表，每项可选类型、填字段、删除，「添加内容」追加；必填项随类型配置变化，带 `*` 标记）。
 - **跳转**：地址栏 `↗` 系统浏览器打开，`⊡` 应用内浏览器打开，`⧉` 复制地址；服务器 `⧉` 复制登录命令（`ssh user@host -p port` / `mstsc /v:host`）。
 - **右侧栏页签**：紧凑卡片，点击「完整页面」跳到整页。
 - **会话标题栏「环境」按钮**：直接打开整页。
@@ -60,20 +69,28 @@ DeepSeek Harness（DSH）插件：在对话和图形界面里统一管理「环�
 | 「demo 增加第二个业务面」 | `env_component_set { id: "demo", type: "business", url }` |
 | 「删掉 demo 的租户面」 | `env_component_remove { id: "demo", key: "tenant" }` |
 | 「默认后端账号改成 svc」 | `env_settings { backendUsername: "svc" }` |
+| 「有哪些内容类型？」 | `env_types` |
+| 「新增类型 堡垒机 bastion，服务器类，端口必填」 | `env_type_set { key: "bastion", label: "堡垒机", category: "server", requirePort: true }` |
+| 「租户面的地址不用必填」 | `env_type_set { key: "tenant", requireUrl: false }` |
+| 「删掉 bastion 类型」 | `env_type_delete { key: "bastion" }`（内置类型或仍被使用时会拒绝） |
 | 「打开 prod 的管理面」 | `env_open { id: "prod", component: "admin" }` → 返回可点击链接 / 登录命令 |
 | `/env`、`/env prod`、`/env prod --reveal` | 斜杠命令（`--reveal` 才显示明文密码） |
 
-参数语义：省略 = 保持不变，空字符串 = 清除 / 恢复默认；`env_component_set` 带 `key` = 修改该内容，不带 `key` 带 `type` = 新增。
+参数语义：省略 = 保持不变，空字符串 = 清除 / 恢复默认；`env_component_set` 带 `key` = 修改该内容，不带 `key` 带 `type` = 新增。必填校验失败时工具会说明缺哪一项（例如 `「业务面」必须填写地址（url）。`）。
 
 ### 扩展内容类型
 
-在插件配置里追加类型（`category` 决定字段与账号规则：`web` = 地址 + Web 登录 + 后端账号；`server` = 主机 + 系统账号）：
+两种方式，效果相同（界面里管理的类型持久化在存储里；配置项只在启动时补齐缺失的类型，不会覆盖界面上的修改）：
+
+1. 界面：「类型管理」→ 新增 / 修改 / 删除，见上文。
+2. 插件配置 `extraTypes`（`category` 决定字段与账号规则：`web` = 地址 + Web 登录 + 后端账号；`server` = 主机 + 系统账号）：
 
 ```yaml
 extraTypes:
   - key: bastion
     label: 堡垒机
     category: server
+    required: { port: true, serverPassword: true }
   - key: report
     label: 报表系统
     category: web
@@ -85,6 +102,7 @@ extraTypes:
 
 - 环境记录：DSH storage-domain 单元 `envmanager`（JSON 文件，桌面版位于 `<profile>/../storages/envmanager.json`），结构 `{ id, name, version, tags, note, components: [{ key, type, name?, url? | host?, port?, access?, consoleUrl?, service?, webUsername?, backendUsername?, serverUsername? }], history, createdAt, updatedAt }`。
 - 密码：credentials 记录 `envmanager/<环境标识>`，`{ components: { [key]: { webPassword?, backendPassword?, serverPassword? } } }`；默认密码在 `envmanager/defaults`。
+- 类型：同一单元的 `types` 表（`{ key, label, category, required }`），内置类型未修改时不落盘。
 - 迁移：1.x 版本的「面」模型 / `kind: server` 记录与密码在读取时自动转换为内容列表，保存后写回新结构；凭据迁移无需手动处理。
 
 ## 开发
@@ -99,7 +117,7 @@ node .test/client.mjs           # 需要 .test/deps/node_modules/react*（见 .t
 rm -rf node_modules/@deepseek-ai  # 删除测试桩（真实运行时由 DSH 提供）
 ```
 
-界面预览（真实主题 CSS + 模拟数据）：见 `.test/deps/README.md`，打开 `.test/preview/index.html?view=page|detail|edit|new|panel|card|settings&theme=light|dark`。
+界面预览（真实主题 CSS + 模拟数据）：见 `.test/deps/README.md`，打开 `.test/preview/index.html?view=page|detail|edit|new|panel|card|settings|types&theme=light|dark`。
 
 目录：`index.js`（Host：工具、命令、HTTP 接口、存储）、`client.js`（界面）、`locale/`、`icon.svg`、`docs/DETAIL.md`。
 

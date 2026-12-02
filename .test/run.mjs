@@ -1,14 +1,15 @@
-// Unit tests for the pure logic of index.js (v4 component model; run with stubs in place).
+// Unit tests for the pure logic of index.js (v5 component model + type registry; run with stubs in place).
 import assert from 'node:assert/strict'
 import {
   slugifyId, compact, normalizeHost, computeComponents, migrateEnv, computeNextEnv, normalizeSecrets, computeNextSecrets,
-  resolveAccounts, serverLoginCommand, viewOf, accountsOf, resolveTypes,
-  envSchema, settingsSchema, EnvError, envDomain, API_PREFIX, DEFAULT_SETTINGS, BUILTIN_TYPES, DEFAULT_COMPONENT, Config,
+  resolveAccounts, serverLoginCommand, viewOf, accountsOf, resolveTypes, normalizeRequired, assertRequiredPasswords,
+  envSchema, settingsSchema, typeSchema, EnvError, envDomain, API_PREFIX, DEFAULT_SETTINGS, BUILTIN_TYPES, DEFAULT_COMPONENT, Config,
 } from '../index.js'
 
 const NOW = '2026-12-01T07:00:00.000Z'
 const code = (expected) => (e) => e instanceof EnvError && e.code === expected
 const TYPES = [...BUILTIN_TYPES]
+const WEB_REQ = { url: true, webUsername: true, webPassword: true }
 
 // slugifyId
 assert.equal(slugifyId('My Test Env'), 'my-test-env')
@@ -22,20 +23,44 @@ console.log('✓ slugifyId')
 assert.deepEqual(compact({ a: 1, b: undefined, c: null }), { a: 1, c: null })
 console.log('✓ compact')
 
-// resolveTypes — builtin + extension registry
+// normalizeRequired — only category-valid flags survive; server host is always required
+assert.deepEqual(normalizeRequired('web', { url: true, host: true, port: true, webPassword: true, webUsername: false }), { url: true, webPassword: true })
+assert.deepEqual(normalizeRequired('server', { port: true }), { port: true, host: true })
+assert.deepEqual(normalizeRequired('server', undefined), { host: true })
+assert.deepEqual(normalizeRequired('web', 'garbage'), {})
+console.log('✓ normalizeRequired')
+
+// resolveTypes — builtin defaults + stored overrides + extension registry
 assert.deepEqual(TYPES.map((t) => t.key), ['admin', 'business', 'tenant', 'server'])
 assert.deepEqual(TYPES.map((t) => t.category), ['web', 'web', 'web', 'server'])
+assert.deepEqual(TYPES.map((t) => t.required), [WEB_REQ, WEB_REQ, WEB_REQ, { host: true }], 'builtin web types require url + web account; server requires host')
+assert.ok(resolveTypes().every((t) => t.builtin === true), 'resolveTypes marks builtins')
 const ext = resolveTypes([{ key: 'bastion', label: '堡垒机', category: 'server' }, { key: 'report', label: '报表' }, { key: '', label: '' }])
 assert.equal(ext.length, 6)
-assert.deepEqual(ext[4], { key: 'bastion', label: '堡垒机', category: 'server', builtin: false })
+assert.deepEqual(ext[4], { key: 'bastion', label: '堡垒机', category: 'server', builtin: false, required: { host: true } })
 assert.equal(ext[5].category, 'web', 'category defaults to web')
+assert.deepEqual(ext[5].required, {}, 'extension types start without extra required flags unless configured')
+assert.deepEqual(resolveTypes([{ key: 'report', label: '报表', required: { url: true, bogus: true } }])[4].required, { url: true }, 'extension required flags from config')
+// stored rows override builtin label / required and add custom types; config extras are only seeded when absent
+const stored = resolveTypes([], [
+  { key: 'admin', label: '后台', category: 'web', required: { url: true, backendPassword: true } },
+  { key: 'bastion', label: '堡垒机', category: 'server', required: { port: true } },
+])
+assert.equal(stored[0].label, '后台')
+assert.deepEqual(stored[0].required, { url: true, backendPassword: true }, 'stored required flags replace the builtin defaults')
+assert.deepEqual(stored[4], { key: 'bastion', label: '堡垒机', category: 'server', builtin: false, required: { port: true, host: true } })
+assert.deepEqual(resolveTypes([{ key: 'bastion', label: '改过也没用' }], [{ key: 'bastion', label: '堡垒机', category: 'server' }])[4].label, '堡垒机', 'stored custom type wins over config seed')
+assert.throws(() => resolveTypes([], [{ key: 'Bad Key', label: 'x' }]), code('env/invalid-type'))
+assert.throws(() => resolveTypes([], [{ key: 'x' }]), code('env/invalid-type'), 'stored custom type needs a label')
 assert.throws(() => resolveTypes([{ key: 'Bad Key', label: 'x' }]), code('env/invalid-type'))
 assert.throws(() => resolveTypes([{ key: 'x' }]), code('env/invalid-type'), 'label required')
 assert.throws(() => resolveTypes([{ key: 'x', label: 'x', category: 'db' }]), code('env/invalid-type'))
 assert.throws(() => resolveTypes([{ key: 'admin', label: 'dup' }]), code('env/invalid-type'), 'builtin keys are reserved')
-assert.throws(() => resolveTypes([{ key: 'a', label: 'a' }, { key: 'a', label: 'b' }]), code('env/invalid-type'), 'duplicate extension keys')
-assert.deepEqual(resolveTypes(undefined), TYPES)
-assert.deepEqual(resolveTypes('garbage'), TYPES)
+assert.deepEqual(resolveTypes([{ key: 'a', label: 'a' }, { key: 'a', label: 'b' }]).map((t) => t.key), ['admin', 'business', 'tenant', 'server', 'a'], 'duplicate config keys are seeded once')
+const shape = (list) => list.map((t) => ({ key: t.key, label: t.label, category: t.category, required: { ...normalizeRequired(t.category, t.required) } }))
+assert.deepEqual(shape(resolveTypes(undefined)), shape(TYPES))
+assert.deepEqual(shape(resolveTypes('garbage')), shape(resolveTypes()))
+assert.deepEqual(shape(resolveTypes([], 'garbage')), shape(resolveTypes()))
 console.log('✓ resolveTypes')
 
 // normalizeHost
@@ -49,11 +74,11 @@ assert.throws(() => normalizeHost('host:notaport'), code('env/invalid-host'))
 assert.throws(() => normalizeHost(''), code('env/invalid-host'))
 console.log('✓ normalizeHost')
 
-// computeComponents — create (auto keys), no required fields for web types
-const created = computeComponents([], [{ type: 'server', host: '192.168.1.53', service: 'DNS / DHCP' }, { type: 'admin' }, { type: 'business', url: 'https://b.example.com' }, { type: 'business' }])
+// computeComponents — create (auto keys); web types need a url (builtin required flags), passwords checked later
+const created = computeComponents([], [{ type: 'server', host: '192.168.1.53', service: 'DNS / DHCP' }, { type: 'admin', url: 'https://a.example.com' }, { type: 'business', url: 'https://b.example.com' }, { type: 'business', url: 'https://b2.example.com' }])
 assert.deepEqual(created.components.map((c) => c.key), ['server', 'admin', 'business', 'business-2'])
 assert.deepEqual(created.components[0], { key: 'server', type: 'server', host: '192.168.1.53', access: 'ssh', service: 'DNS / DHCP' })
-assert.deepEqual(created.components[1], { key: 'admin', type: 'admin' }, 'url optional for admin/business')
+assert.equal(created.components[1].url, 'https://a.example.com')
 assert.equal(created.components[2].url, 'https://b.example.com')
 assert.deepEqual(created.keyMap, {})
 assert.deepEqual(created.inputKeys, ['server', 'admin', 'business', 'business-2'])
@@ -72,8 +97,8 @@ const sameCat = computeComponents([{ key: 'admin', type: 'admin', url: 'https://
 assert.deepEqual(sameCat.components, [{ key: 'business', type: 'business', url: 'https://a', webUsername: 'root' }])
 assert.deepEqual(sameCat.keyMap, { business: 'admin' }, 'passwords travel with the component')
 // type change across categories keeps only the name
-const crossCat = computeComponents([{ key: 'server', type: 'server', host: 'h', service: 's', name: 'db' }], [{ key: 'server', type: 'admin' }])
-assert.deepEqual(crossCat.components, [{ key: 'admin', type: 'admin', name: 'db' }])
+const crossCat = computeComponents([{ key: 'server', type: 'server', host: 'h', service: 's', name: 'db' }], [{ key: 'server', type: 'admin', url: 'https://a' }])
+assert.deepEqual(crossCat.components, [{ key: 'admin', type: 'admin', name: 'db', url: 'https://a' }])
 assert.deepEqual(crossCat.keyMap, { admin: 'server' })
 // a manually-keyed component keeps its key on type change
 const manual = computeComponents([{ key: 'db-primary', type: 'server', host: 'h' }], [{ key: 'db-primary', type: 'admin', url: 'https://a' }])
@@ -81,18 +106,29 @@ assert.equal(manual.components[0].key, 'db-primary')
 assert.equal(manual.components[0].host, undefined)
 // errors
 assert.throws(() => computeComponents([{ key: 'business', type: 'business', url: 'https://b' }], [{ key: 'business', type: 'server' }]), code('env/missing-field'), 'server needs a host')
+assert.throws(() => computeComponents([], [{ type: 'admin' }]), code('env/missing-field'), 'builtin web types require a url')
+assert.throws(() => computeComponents([], [{ type: 'tenant' }]), (e) => code('env/missing-field')(e) && /租户面/.test(e.message) && /地址/.test(e.message), 'error names the type and the field')
+assert.throws(() => computeComponents([], [{ type: 'admin', url: '' }]), code('env/missing-field'), 'clearing the url of a web type is refused')
 assert.throws(() => computeComponents([], [{ type: 'admin', url: 'javascript:alert(1)' }]), code('env/invalid-url'))
 assert.throws(() => computeComponents([], [{ type: 'server', host: 'h', consoleUrl: 'ftp://x' }]), code('env/invalid-url'))
 assert.throws(() => computeComponents([], [{ type: 'server', host: 'h', access: 'telnet' }]), code('env/invalid-access'))
 assert.throws(() => computeComponents([], [{ type: 'server', host: 'h', port: 70000 }]), code('env/invalid-port'))
 assert.throws(() => computeComponents([], [{ type: 'db' }]), code('env/unknown-type'))
 assert.throws(() => computeComponents([], [{ key: 'nope' }]), code('env/component-not-found'))
-assert.throws(() => computeComponents([{ key: 'admin', type: 'admin' }], [{ key: 'admin' }, { key: 'admin' }]), code('env/duplicate-key'))
+assert.throws(() => computeComponents([{ key: 'admin', type: 'admin', url: 'https://a' }], [{ key: 'admin' }, { key: 'admin' }]), code('env/duplicate-key'))
 assert.throws(() => computeComponents([], 'x'), code('env/invalid-input'))
 assert.throws(() => computeComponents([], ['x']), code('env/invalid-input'))
 // a key that does not exist yet but comes with a type is treated as a new component
 const fresh = computeComponents([], [{ key: 'whatever', type: 'tenant', url: 'https://t' }])
 assert.deepEqual(fresh.inputKeys, ['tenant'])
+// configured required flags: port / consoleUrl / service become mandatory for server types
+const strictTypes = resolveTypes([], [{ key: 'bastion', label: '堡垒机', category: 'server', required: { port: true, service: true } }])
+assert.throws(() => computeComponents([], [{ type: 'bastion', host: 'b' }], strictTypes), code('env/missing-field'), 'configured port requirement')
+assert.throws(() => computeComponents([], [{ type: 'bastion', host: 'b', port: 2222 }], strictTypes), (e) => code('env/missing-field')(e) && /服务说明/.test(e.message))
+assert.deepEqual(computeComponents([], [{ type: 'bastion', host: 'b', port: 2222, service: '跳板' }], strictTypes).components, [{ key: 'bastion', type: 'bastion', host: 'b', port: 2222, access: 'ssh', service: '跳板' }])
+// relaxed builtin: url no longer required when the stored type says so
+const relaxed = resolveTypes([], [{ key: 'tenant', label: '租户面', required: { url: false, webPassword: true } }])
+assert.deepEqual(computeComponents([], [{ type: 'tenant' }], relaxed).components, [{ key: 'tenant', type: 'tenant' }])
 console.log('✓ computeComponents')
 
 // migrateEnv — v1/v2 planes and v3 server records become components
@@ -181,7 +217,7 @@ console.log('✓ computeNextSecrets')
 // resolveAccounts / viewOf / accountsOf — defaults, inheritance, sources
 const env = computeNextEnv(null, {
   id: 'dev', name: '开发环境', version: 'v1.0.0',
-  components: [{ type: 'admin', url: 'https://a.example.com' }, { type: 'business', url: 'https://b.example.com', webUsername: 'biz', backendUsername: 'svc' }, { type: 'tenant' }, { type: 'server', host: 'db.internal', port: 2222, serverUsername: 'ops', service: 'db' }],
+  components: [{ type: 'admin', url: 'https://a.example.com' }, { type: 'business', url: 'https://b.example.com', webUsername: 'biz', backendUsername: 'svc' }, { type: 'tenant', url: 'https://t.example.com' }, { type: 'server', host: 'db.internal', port: 2222, serverUsername: 'ops', service: 'db' }],
 }, TYPES, NOW).env
 const secrets = { components: { admin: { webPassword: 'A' }, business: { backendPassword: 'B' }, server: { serverPassword: 'S' } } }
 const settings = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' }
@@ -197,8 +233,25 @@ assert.deepEqual(accounts.business, {
 assert.deepEqual(accounts.tenant, {
   web: { username: 'admin', usernameSource: 'default', hasPassword: true, passwordSource: 'admin' },
   backend: { username: 'sopuser', usernameSource: 'default', hasPassword: true, passwordSource: 'admin' },
-}, 'tenant web password inherits from the admin component even without a url')
+}, 'tenant web password inherits from the admin component')
 assert.deepEqual(accounts.server, { server: { username: 'ops', usernameSource: 'custom', hasPassword: true, passwordSource: 'custom' } })
+// required password checks (effective result: own, inherited or default)
+assert.doesNotThrow(() => assertRequiredPasswords(env, accounts, TYPES), 'admin custom + business/tenant inherited + server (password not required)')
+const noAdminPw = resolveAccounts(env, { components: { business: { webPassword: 'B' } } }, settings, {})
+assert.throws(() => assertRequiredPasswords(env, noAdminPw, TYPES), (e) => code('env/missing-field')(e) && /管理面/.test(e.message) && /Web 密码/.test(e.message), 'admin without a web password is refused')
+const withDefault = resolveAccounts(env, {}, settings, { backendPassword: 'BE' })
+assert.throws(() => assertRequiredPasswords(env, withDefault, TYPES), code('env/missing-field'), 'default backend password does not satisfy the web password requirement')
+const pwTypes = resolveTypes([], [{ key: 'bastion', label: '堡垒机', category: 'server', required: { serverPassword: true } }, { key: 'admin', label: '管理面', required: { url: true, webPassword: true, backendPassword: true } }])
+const pwEnv = computeNextEnv(null, { id: 'p', name: 'P', components: [{ type: 'admin', url: 'https://a' }, { type: 'bastion', host: 'b' }] }, pwTypes, NOW).env
+const pwAccounts = resolveAccounts(pwEnv, { components: { admin: { webPassword: 'A' }, bastion: { serverPassword: 'S' } } }, settings, {})
+assert.doesNotThrow(() => assertRequiredPasswords(pwEnv, pwAccounts, pwTypes))
+assert.throws(() => assertRequiredPasswords(pwEnv, resolveAccounts(pwEnv, { components: { admin: { webPassword: 'A' } } }, settings, {}), pwTypes), (e) => code('env/missing-field')(e) && /堡垒机/.test(e.message) && /密码/.test(e.message), 'configured server password requirement')
+assert.doesNotThrow(() => assertRequiredPasswords(pwEnv, resolveAccounts(pwEnv, { components: { admin: { webPassword: 'A' }, bastion: { serverPassword: 'S' } } }, settings, {}), pwTypes), 'backend password requirement satisfied by the inherited admin web password')
+const beTypes = resolveTypes([], [{ key: 'admin', label: '管理面', required: { url: true, backendPassword: true } }])
+const beEnv = computeNextEnv(null, { id: 'be', name: 'BE', components: [{ type: 'admin', url: 'https://a' }] }, beTypes, NOW).env
+assert.throws(() => assertRequiredPasswords(beEnv, resolveAccounts(beEnv, {}, settings, {}), beTypes), (e) => code('env/missing-field')(e) && /后端密码/.test(e.message), 'configured backend password requirement without any fallback')
+assert.doesNotThrow(() => assertRequiredPasswords(pwEnv, resolveAccounts(pwEnv, { components: { admin: { webPassword: 'A' }, bastion: { serverPassword: 'S' } } }, settings, { backendPassword: 'BE' }), pwTypes), 'default backend password satisfies the requirement')
+assert.doesNotThrow(() => assertRequiredPasswords({ components: [] }, {}, undefined), 'no components → no checks')
 // no admin password → nothing to inherit; config default backend password applies
 const bare = resolveAccounts(env, { components: { business: { backendPassword: 'B' } } }, settings, { backendPassword: 'BE' })
 assert.deepEqual(bare.admin.web, { username: 'admin', usernameSource: 'default', hasPassword: false, passwordSource: 'none' })
@@ -210,7 +263,7 @@ const serverDefault = resolveAccounts(env, {}, settings, { serverPassword: 'SP' 
 assert.deepEqual(serverDefault.server.server, { username: 'ops', usernameSource: 'custom', hasPassword: true, passwordSource: 'config' })
 assert.deepEqual(serverDefault.business.server || resolveAccounts(computeNextEnv(null, { id: 's', name: 'S', components: [{ type: 'server', host: 'h' }] }, TYPES, NOW).env, {}, undefined, undefined).server.server, { username: 'root', usernameSource: 'default', hasPassword: false, passwordSource: 'none' }, 'settings/defaults optional')
 // second admin component: the first admin WITH a password is the source
-const twoAdmins = computeNextEnv(null, { id: 'x', name: 'X', components: [{ type: 'admin' }, { type: 'admin', url: 'https://a2' }, { type: 'business' }] }, TYPES, NOW).env
+const twoAdmins = computeNextEnv(null, { id: 'x', name: 'X', components: [{ type: 'admin', url: 'https://a1' }, { type: 'admin', url: 'https://a2' }, { type: 'business', url: 'https://b' }] }, TYPES, NOW).env
 const two = resolveAccounts(twoAdmins, { components: { 'admin-2': { webPassword: 'A2' } } }, settings, {})
 assert.deepEqual(two.admin.web, { username: 'admin', usernameSource: 'default', hasPassword: true, passwordSource: 'admin' }, 'an admin without its own password also takes the first admin password')
 assert.equal(two['admin-2'].web.passwordSource, 'custom')
@@ -267,15 +320,19 @@ console.log('✓ serverLoginCommand')
 assert.throws(() => envSchema.parse({ ...env, bogus: 1 }))
 assert.throws(() => envSchema.parse({ ...env, components: [{ key: 'a', type: 'admin', bogus: 1 }] }))
 assert.throws(() => settingsSchema.parse({ webUsername: '', backendUsername: 'x' }))
+assert.deepEqual(typeSchema.parse({ key: 'bastion', label: '堡垒机', category: 'server', required: { port: true } }), { key: 'bastion', label: '堡垒机', category: 'server', required: { port: true } })
+assert.throws(() => typeSchema.parse({ key: 'Bad', label: 'x', category: 'web' }))
+assert.throws(() => typeSchema.parse({ key: 'x', label: 'x', category: 'db' }))
+assert.throws(() => typeSchema.parse({ key: 'x', label: 'x', category: 'web', bogus: 1 }))
 assert.equal(API_PREFIX, '/api/env-manager')
 assert.equal(envDomain.name, 'envmanager')
-assert.equal(envDomain.version, 4)
-assert.deepEqual(envDomain.compatibleVersions, [1, 2, 3])
+assert.equal(envDomain.version, 5)
+assert.deepEqual(envDomain.compatibleVersions, [1, 2, 3, 4])
 assert.deepEqual(Object.keys(DEFAULT_SETTINGS), ['webUsername', 'backendUsername', 'serverUsername'])
 assert.deepEqual(DEFAULT_COMPONENT, { type: 'server' })
 assert.deepEqual(BUILTIN_TYPES.map((t) => t.label), ['管理面', '业务面', '租户面', '服务器'])
 assert.ok(Config && typeof Config === 'object', 'plugin Config (extraTypes) declared')
-assert.ok(envDomain.tables.envs.valueSchema && envDomain.tables.settings.valueSchema)
+assert.ok(envDomain.tables.envs.valueSchema && envDomain.tables.settings.valueSchema && envDomain.tables.types.valueSchema)
 envDomain.tables.envs.valueSchema.parse({ id: 'legacy', kind: 'server', host: '1.2.3.4' }, 'stored records are lenient and migrated on read')
 console.log('✓ schema/domain')
 
