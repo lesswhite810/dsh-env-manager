@@ -1,14 +1,14 @@
 /* @local/dsh-env-manager — Host half.
  * 环境管理：一个环境 = 基本信息（名称 / 版本 / 标签 / 备注 / 版本历史）+ 若干「环境内容」组件。
- *   内置类型：管理面 admin、业务面 business、租户面 tenant、Web 控制台 console（web 类：地址 + Web 登录账号 + 后端账号，可关联主机）、
- *            主机 server（server 类：主机地址 / 端口 / 登录方式 ssh|rdp|other / 服务说明 + 系统账号，用于 DNS 等没有 Web 界面的机器）。
- *   Web 地址可填 IP:端口 或 域名（自动补全为 http://）；web 内容用 hostKey 关联同一环境下的主机内容，表达「后端在这台机器上（SSH host:22）」。
- *   类型可在界面「类型管理」中增删改，并可配置每个类型的必填项（默认：管理面 / 业务面 / 租户面需地址、Web 账号、Web 密码；Web 控制台需地址；主机需主机地址）。
- *   也可通过插件配置 extraTypes（[{ key, label, category: web | server, required? }]）预置类型。
- *   每个环境可包含任意多个组件（同一类型也可多个）；新建环境时默认带一个「主机」组件，可改为其他类型或继续添加。
+ *   内置类型只有一个：主机 server（server 类：主机地址 / 端口 / 登录方式 ssh|rdp|other / 服务说明 + 系统账号，用于 DNS 等没有 Web 界面的机器），
+ *   可删除（没有环境在用时）、可恢复。管理面 / 业务面 / 租户面 / Web 控制台等 Web 类型都不再内置（≤ 1.4 版本内置），由用户在「类型管理」中自行添加，
+ *   或通过插件配置 extraTypes（[{ key, label, category: web | server, required? }]）预置；升级时仍被环境使用的旧内置 Web 类型自动保留为自定义类型。
+ *   web 类：地址 + Web 登录账号 + 后端账号，可关联主机；Web 地址可填 IP:端口 或 域名（自动补全为 http://）；
+ *   web 内容用 hostKey 关联同一环境下的主机内容，表达「后端在这台机器上（SSH host:22）」。
+ *   每个类型可配置必填项（默认：web 类需地址 + Web 密码；主机需主机地址）；每个环境可包含任意多个组件（同一类型也可多个）；新建环境时默认带一个「主机」组件。
  * 账号规则：Web 账号默认 admin、后端账号默认 sopuser、主机系统账号默认 root（均可在「默认账号」中修改）；
- *   Web 密码留空 = 同第一个设置了密码的管理面；后端密码留空 = 默认后端密码 → 管理面 Web 密码；主机密码留空 = 默认主机密码。
- *   密码类必填项按「解析后是否存在」判断（能继承 / 有默认即视为满足）。
+ *   密码不继承：Web 密码每个内容各自填写；后端密码留空 = 默认后端密码；主机密码留空 = 默认主机密码。
+ *   密码类必填项按「解析后是否存在」判断（有默认密码即视为满足）。
  * 密码保存在 DSH 凭据存储（credentials），列表 / 工具默认不返回明文。
  * 插件不声明 schemastery 配置表单：本地目录链接安装的插件拿不到 DSH 自带的 schemastery 实例，
  *   用外部副本生成的 Config 会让 Loader 在校验时崩溃；extraTypes 直接按原始配置读取（可在 cordis.patch.yml 的 config 中书写）。 */
@@ -31,7 +31,7 @@ const MAX_HISTORY = 50
 const MAX_COMPONENTS = 64
 const MAX_BODY_BYTES = 1024 * 1024
 
-export const BUILTIN_TYPE_KEYS = ['admin', 'business', 'tenant', 'server']
+export const BUILTIN_TYPE_KEYS = ['server']
 /** 每个类别可配置「必填」的字段（host 对主机始终必填，不提供开关） */
 export const TYPE_FIELDS = Object.freeze({
   web: Object.freeze(['url', 'webUsername', 'webPassword', 'backendUsername', 'backendPassword']),
@@ -43,22 +43,26 @@ export const FIELD_LABELS = Object.freeze({
   host: '主机地址', port: '端口', access: '登录方式', service: '服务说明', serverUsername: '系统账号', serverPassword: '密码',
 })
 /**
- * 内置类型的默认必填项：管理面 / 业务面 / 租户面 = 地址 + Web 密码；主机 = 主机地址；Web 控制台 = 地址
- * 账号类开关（webUsername / backendUsername / serverUsername）= 要求显式填写（默认账号不算）；内置类型默认不开启，因为默认账号 admin / sopuser / root 总会生效
+ * 各类别的默认必填项（新类型的初始值）：web 类 = 地址 + Web 密码；主机 = 主机地址
+ * 账号类开关（webUsername / backendUsername / serverUsername）= 要求显式填写（默认账号不算）；默认不开启，因为默认账号 admin / sopuser / root 总会生效
  */
 export const DEFAULT_REQUIRED = Object.freeze({
   web: Object.freeze({ url: true, webPassword: true }),
-  console: Object.freeze({ url: true }),
   server: Object.freeze({ host: true }),
 })
 /** ≤ 1.3 版本保存过的内置 Web 类型默认值（含 Web 账号）：读取时等价替换为新的默认值 */
 const LEGACY_WEB_REQUIRED = Object.freeze({ url: true, webUsername: true, webPassword: true })
 export const BUILTIN_TYPES = Object.freeze([
+  Object.freeze({ key: 'server', label: '主机', category: 'server', required: DEFAULT_REQUIRED.server }),
+])
+/**
+ * ≤ 1.4 版本的内置 Web 类型；1.5 起不再内置。升级时仍被环境使用的自动保留为自定义类型（planTypeUpgrade），未被使用的直接消失。
+ */
+export const FORMER_BUILTIN_TYPES = Object.freeze([
   Object.freeze({ key: 'admin', label: '管理面', category: 'web', required: DEFAULT_REQUIRED.web }),
   Object.freeze({ key: 'business', label: '业务面', category: 'web', required: DEFAULT_REQUIRED.web }),
   Object.freeze({ key: 'tenant', label: '租户面', category: 'web', required: DEFAULT_REQUIRED.web }),
-  Object.freeze({ key: 'console', label: 'Web 控制台', category: 'web', required: DEFAULT_REQUIRED.console }),
-  Object.freeze({ key: 'server', label: '主机', category: 'server', required: DEFAULT_REQUIRED.server }),
+  Object.freeze({ key: 'console', label: 'Web 控制台', category: 'web', required: Object.freeze({ url: true }) }),
 ])
 export const CATEGORIES = ['web', 'server']
 export const CATEGORY_LABELS = Object.freeze({ web: 'Web 应用 / 系统（地址 + Web 登录 + 后端账号，可关联主机）', server: '主机（IP / 域名 + 登录方式 + 系统账号）' })
@@ -123,12 +127,13 @@ export const settingsSchema = z.object({
   serverUsername: z.string().min(1).optional(),
 }).strict()
 
-/** 环境内容类型（内置类型的必填项 / 名称可改；自定义类型可增删） */
+/** 环境内容类型（自定义类型可增删；内置类型的名称 / 必填项可改，删除时保留一行 deleted 标记，便于恢复且不会在重启时被重新补入） */
 export const typeSchema = z.object({
   key: z.string().regex(ID_RE),
   label: z.string().min(1),
   category: z.enum(['web', 'server']),
   required: z.object(Object.fromEntries(ALL_TYPE_FIELDS.map((field) => [field, z.boolean().optional()]))).optional(),
+  deleted: z.boolean().optional(),
 }).strict()
 
 export const envDomain = defineDomain({
@@ -151,28 +156,40 @@ export function normalizeRequired(category, required) {
   return out
 }
 
-/** 解析类型列表：内置类型（可用已保存的行覆盖名称 / 必填项）+ 已保存的自定义类型 + 插件配置的扩展类型（仅在尚未存在时补入） */
-export function resolveTypes(extra, stored = []) {
+const sameRequired = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => a[k] === b[k])
+const rowList = (stored) => {
   const source = Array.isArray(stored) ? stored : stored && typeof stored[Symbol.iterator] === 'function' ? Array.from(stored) : []
-  const rows = source.filter((row) => row && typeof row === 'object')
+  return source.filter((row) => row && typeof row === 'object')
+}
+
+/**
+ * 解析类型列表：内置类型（可用已保存的行覆盖名称 / 必填项；行带 deleted 时不出现）+ 已保存的自定义类型 + 插件配置的扩展类型（仅在尚未存在时补入）。
+ * ≤ 1.4 的内置 Web 类型（管理面 / 业务面 / 租户面 / Web 控制台）如今按普通自定义类型读取；其在 ≤ 1.3 保存的旧默认必填项等价替换为新默认值。
+ */
+export function resolveTypes(extra, stored = []) {
+  const rows = rowList(stored)
   const rowOf = (key) => rows.find((row) => row.key === key)
   const types = BUILTIN_TYPES.map((builtin) => {
     const row = rowOf(builtin.key)
+    if (row && row.deleted === true) return null
     const label = row && typeof row.label === 'string' && row.label.trim() ? row.label.trim() : builtin.label
     const storedRequired = row?.required && typeof row.required === 'object' ? normalizeRequired(builtin.category, row.required) : null
-    const same = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => a[k] === b[k])
-    const required = !storedRequired ? builtin.required : builtin.category === 'web' && same(storedRequired, LEGACY_WEB_REQUIRED) ? DEFAULT_REQUIRED.web : storedRequired
+    const required = !storedRequired ? builtin.required : storedRequired
     return { key: builtin.key, label, category: builtin.category, builtin: true, required: { ...required } }
-  })
+  }).filter(Boolean)
   const seen = new Set(types.map((t) => t.key))
+  const hidden = new Set(BUILTIN_TYPES.filter((b) => rowOf(b.key)?.deleted === true).map((b) => b.key))
+  const formerKeys = new Set(FORMER_BUILTIN_TYPES.map((f) => f.key))
   for (const row of rows) {
     const key = String(row.key ?? '').trim()
-    if (seen.has(key)) continue
+    if (seen.has(key) || hidden.has(key)) continue
     if (!ID_RE.test(key) || key.length > MAX_ID_LENGTH) throw new EnvError('env/invalid-type', `已保存的类型标识 "${key}" 不合法：需以小写字母开头，仅含小写字母、数字、连字符。`)
     const label = String(row.label ?? '').trim()
     if (!label) throw new EnvError('env/invalid-type', `类型 "${key}" 缺少显示名称。`)
     const category = row.category === 'server' ? 'server' : 'web'
-    types.push({ key, label, category, builtin: false, required: { ...normalizeRequired(category, row.required) } })
+    let required = normalizeRequired(category, row.required)
+    if (formerKeys.has(key) && category === 'web' && sameRequired(required, LEGACY_WEB_REQUIRED)) required = { ...DEFAULT_REQUIRED.web }
+    types.push({ key, label, category, builtin: false, required: { ...required } })
     seen.add(key)
   }
   const list = Array.isArray(extra) ? extra : []
@@ -187,12 +204,45 @@ export function resolveTypes(extra, stored = []) {
     }
     if (!label) throw new EnvError('env/invalid-type', `extraTypes[${index}]（${key}）缺少显示名称 label。`)
     if (!CATEGORIES.includes(category)) throw new EnvError('env/invalid-type', `extraTypes[${index}]（${key}）的 category "${category}" 无效，只能是 web 或 server。`)
+    if (hidden.has(key)) return
     if (BUILTIN_TYPE_KEYS.includes(key)) throw new EnvError('env/invalid-type', `extraTypes[${index}] 的 key "${key}" 与内置类型重复。`)
-    if (seen.has(key)) return
+    if (seen.has(key) || hidden.has(key)) return
     seen.add(key)
     types.push({ key, label, category, builtin: false, required: { ...normalizeRequired(category, item.required) } })
   })
   return types
+}
+
+/** 已删除的内置类型（types 表中带 deleted 标记的行），供界面提供「恢复」 */
+export function deletedBuiltinTypes(stored = []) {
+  const rows = rowList(stored)
+  return BUILTIN_TYPES.filter((b) => rows.some((row) => row.key === b.key && row.deleted === true)).map((b) => {
+    const row = rows.find((r) => r.key === b.key)
+    const label = row && typeof row.label === 'string' && row.label.trim() ? row.label.trim() : b.label
+    return { key: b.key, label, category: b.category }
+  })
+}
+
+/**
+ * 类型升级计划（≤ 1.4 → 1.5）：管理面 / 业务面 / 租户面 / Web 控制台 不再内置。
+ * 仍被环境使用（usedTypes）的旧内置类型：没有保存行时按原默认值补一行，使其成为自定义类型；已有保存行但必填项仍是 ≤ 1.3 旧默认值（含 Web 账号）的，替换为新默认值。
+ * 未被使用的旧内置类型不保留。返回需要写入 types 表的行（没有变化时为空数组）。
+ */
+export function planTypeUpgrade(stored, usedTypes) {
+  const rows = rowList(stored)
+  const used = new Set(Array.isArray(usedTypes) ? usedTypes : [])
+  const writes = []
+  for (const former of FORMER_BUILTIN_TYPES) {
+    const row = rows.find((r) => r.key === former.key)
+    if (!row) {
+      if (used.has(former.key)) writes.push({ key: former.key, label: former.label, category: former.category, required: { ...former.required } })
+      continue
+    }
+    if (row.category === 'server') continue
+    const required = normalizeRequired('web', row.required)
+    if (sameRequired(required, LEGACY_WEB_REQUIRED)) writes.push({ ...row, required: { ...DEFAULT_REQUIRED.web } })
+  }
+  return writes
 }
 
 const typesView = (types) => types.map((t) => ({ key: t.key, label: t.label, category: t.category, builtin: t.builtin !== false, required: { ...normalizeRequired(t.category, t.required) } }))
@@ -413,7 +463,7 @@ function resolveHostLinks(components, known, inputList, prevList = []) {
   }
 }
 
-/** 校验密码类必填项：按生效结果判断（自设、继承管理面或默认密码均可），不通过时抛 env/missing-field */
+/** 校验密码类必填项：按生效结果判断（自设或有默认密码均可；密码不再继承），不通过时抛 env/missing-field */
 export function assertRequiredPasswords(env, accounts, types = BUILTIN_TYPES) {
   const known = new Map(types.map((t) => [t.key, t]))
   for (const c of env.components || []) {
@@ -426,7 +476,7 @@ export function assertRequiredPasswords(env, accounts, types = BUILTIN_TYPES) {
       if (required.serverPassword && !(acc.server && acc.server.hasPassword)) throw new EnvError('env/missing-field', `${title} 必须设置密码（serverPassword，或先设置默认主机密码）。`)
       continue
     }
-    if (required.webPassword && !(acc.web && acc.web.hasPassword)) throw new EnvError('env/missing-field', `${title} 必须设置 Web 密码（webPassword）；业务面 / 租户面也可先为管理面设置 Web 密码后自动继承。`)
+    if (required.webPassword && !(acc.web && acc.web.hasPassword)) throw new EnvError('env/missing-field', `${title} 必须设置 Web 密码（webPassword）；每个 Web 应用的密码各自填写，不再继承。`)
     if (required.backendPassword && !(acc.backend && acc.backend.hasPassword)) throw new EnvError('env/missing-field', `${title} 必须设置后端密码（backendPassword，或先设置默认后端密码）。`)
   }
 }
@@ -600,7 +650,7 @@ function makeAccount(username, usernameSource, password, passwordSource, reveal)
 }
 
 /**
- * 解析每个组件的生效账号。密码留空时的继承：Web 密码 → 第一个设置了密码的管理面；后端密码 → 默认后端密码 → 管理面 Web 密码；主机密码 → 默认主机密码。
+ * 解析每个组件的生效账号。密码不继承：Web 密码只取自设值；后端密码留空 = 默认后端密码；主机密码留空 = 默认主机密码。
  * 返回 { [key]: { web, backend } | { server } }，账号字段：username / usernameSource / hasPassword / passwordSource / password?。
  */
 export function resolveAccounts(env, secrets, settings = DEFAULT_SETTINGS, defaults = {}, reveal = false, types = BUILTIN_TYPES) {
@@ -608,7 +658,6 @@ export function resolveAccounts(env, secrets, settings = DEFAULT_SETTINGS, defau
   const known = new Map(types.map((t) => [t.key, t]))
   const components = env.components || []
   const own = (c, field) => pickPassword(comps[c.key] && comps[c.key][field])
-  const adminWithPassword = components.find((c) => c.type === 'admin' && own(c, 'webPassword'))
   const result = {}
   for (const c of components) {
     const category = (known.get(c.type) || {}).category || guessCategory(c)
@@ -623,16 +672,14 @@ export function resolveAccounts(env, secrets, settings = DEFAULT_SETTINGS, defau
       continue
     }
     const ownWeb = own(c, 'webPassword')
-    const adminPassword = adminWithPassword && adminWithPassword.key !== c.key ? own(adminWithPassword, 'webPassword') : undefined
-    const webPassword = ownWeb || adminPassword
     const webUsername = cleanOptional(c.webUsername)
     const backendUsername = cleanOptional(c.backendUsername)
     const ownBackend = own(c, 'backendPassword')
     const configBackend = pickPassword(defaults.backendPassword)
-    const backendPassword = ownBackend || configBackend || webPassword
+    const backendPassword = ownBackend || configBackend
     result[c.key] = {
-      web: makeAccount(webUsername || settings.webUsername, webUsername ? 'custom' : 'default', webPassword, ownWeb ? 'custom' : adminPassword ? 'admin' : 'none', reveal),
-      backend: makeAccount(backendUsername || settings.backendUsername, backendUsername ? 'custom' : 'default', backendPassword, ownBackend ? 'custom' : configBackend ? 'config' : webPassword ? 'admin' : 'none', reveal),
+      web: makeAccount(webUsername || settings.webUsername, webUsername ? 'custom' : 'default', ownWeb, ownWeb ? 'custom' : 'none', reveal),
+      backend: makeAccount(backendUsername || settings.backendUsername, backendUsername ? 'custom' : 'default', backendPassword, ownBackend ? 'custom' : configBackend ? 'config' : 'none', reveal),
     }
   }
   return result
@@ -706,22 +753,27 @@ export function createStore(ctx, types = [...BUILTIN_TYPES], extra = []) {
   let domainPromise
   let disposed = false
   let currentTypes = types
+  let currentRows = []
   const seed = Array.isArray(extra) ? extra : []
   ctx.effect(() => () => { disposed = true }, 'env-manager: store')
 
   const secretsKey = (id) => credentialKey(CREDENTIAL_SCOPE, id)
   const defaultsKey = () => credentialKey(CREDENTIAL_SCOPE, DEFAULTS_KEY)
 
-  /** 用已保存的类型行刷新类型列表（内置项可被覆盖名称 / 必填项） */
+  /** 用已保存的类型行刷新类型列表（内置项可被覆盖名称 / 必填项；带 deleted 的内置项不出现） */
   const refreshTypes = (rows) => {
+    currentRows = Array.isArray(rows) ? rows : []
     try {
-      currentTypes = resolveTypes(seed, rows)
+      currentTypes = resolveTypes(seed, currentRows)
     } catch (error) {
       console.error('[env-manager] 已保存的类型数据无效，暂用默认类型：%s', error?.message || error)
       currentTypes = resolveTypes(seed)
     }
     return currentTypes
   }
+
+  /** 对外的类型状态：当前类型列表 + 已删除（可恢复）的内置类型 */
+  const typeState = () => ({ types: typesView(currentTypes), deleted: deletedBuiltinTypes(currentRows) })
 
   async function domain() {
     if (!domainPromise) {
@@ -733,7 +785,15 @@ export function createStore(ctx, types = [...BUILTIN_TYPES], extra = []) {
         }
         ctx.effect(() => () => opened.close(), 'env-manager: close domain')
         const t = opened.table('types')
-        refreshTypes(Array.from(t.keys(), (key) => t.get(key)))
+        const rows = Array.from(t.keys(), (key) => t.get(key))
+        refreshTypes(rows)
+        // ≤ 1.4 → 1.5：管理面 / 业务面 / 租户面 / Web 控制台 不再内置，仍被使用的自动保留为自定义类型
+        const writes = planTypeUpgrade(rows, await collectUsedTypes(opened, rows))
+        for (const row of writes) await t.put(row.key, row)
+        if (writes.length) {
+          refreshTypes(Array.from(t.keys(), (key) => t.get(key)))
+          console.info('[env-manager] 类型升级：%s', writes.map((row) => `「${row.label}」保留为自定义类型`).join('、'))
+        }
         return opened
       })().catch((error) => {
         domainPromise = undefined
@@ -743,17 +803,38 @@ export function createStore(ctx, types = [...BUILTIN_TYPES], extra = []) {
     return domainPromise
   }
 
+  /** 环境记录（含旧版记录迁移后）实际使用到的类型 key；用于判断旧内置 Web 类型是否仍被使用 */
+  async function collectUsedTypes(d, rows) {
+    const envTable = d.table('envs')
+    const formerRows = FORMER_BUILTIN_TYPES.filter((f) => !rows.some((row) => row && row.key === f.key)).map((f) => ({ key: f.key, label: f.label, category: f.category }))
+    let all
+    try {
+      all = resolveTypes(seed, [...rows, ...formerRows])
+    } catch {
+      all = resolveTypes(seed, formerRows)
+    }
+    const used = new Set()
+    for (const raw of Array.from(envTable.keys(), (key) => envTable.get(key))) {
+      try {
+        for (const c of migrateEnv(raw, all).components) used.add(c.type)
+      } catch {
+        // 无法解析的记录在 list() 中同样会被跳过
+      }
+    }
+    return Array.from(used)
+  }
+
   async function table(name) {
     const d = await domain()
     return d.table(name)
   }
 
-  /** 新增或修改类型：内置类型可改名称与必填项；自定义类型创建后类别不可改 */
+  /** 新增或修改类型：内置类型可改名称与必填项（对已删除的内置类型调用 = 恢复并自定义）；自定义类型创建后类别不可改 */
   async function saveType(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new EnvError('env/invalid-input', '类型必须是对象。')
     await domain()
     const key = String(input.key ?? '').trim()
-    const existing = currentTypes.find((t) => t.key === key)
+    const existing = currentTypes.find((t) => t.key === key) || BUILTIN_TYPES.find((t) => t.key === key)
     if (!ID_RE.test(key) || key.length > MAX_ID_LENGTH) throw new EnvError('env/invalid-type', `类型标识 "${key}" 不合法：需以小写字母开头，仅含小写字母、数字、连字符。`)
     const label = pickString(input.label, existing?.label)
     if (!label) throw new EnvError('env/invalid-type', `类型 "${key}" 缺少显示名称。`)
@@ -773,23 +854,56 @@ export function createStore(ctx, types = [...BUILTIN_TYPES], extra = []) {
     const t = await table('types')
     await t.put(key, typeSchema.parse({ key, label, category, required }))
     refreshTypes(Array.from(t.keys(), (k) => t.get(k)))
-    return typesView(currentTypes)
+    return typeState()
   }
 
-  /** 删除自定义类型（内置类型不可删；仍有环境在用时拒绝） */
+  /** 仍在使用某类型的环境 id（按迁移后的组件列表判断，旧版记录也算） */
+  async function typeUsers(key) {
+    const t = await table('envs')
+    const users = []
+    for (const raw of Array.from(t.keys(), (k) => t.get(k))) {
+      if (!raw || typeof raw !== 'object') continue
+      let used = Array.isArray(raw.components) && raw.components.some((c) => c && c.type === key)
+      if (!used) {
+        try {
+          used = migrateEnv(raw, currentTypes).components.some((c) => c.type === key)
+        } catch {
+          used = false
+        }
+      }
+      if (used) users.push(raw.id)
+    }
+    return users
+  }
+
+  /** 删除类型：仍有环境在用时拒绝；自定义类型删除保存行，内置类型改为保留 deleted 标记（可恢复，且重启时不会重新补入） */
   async function deleteType(rawKey) {
     await domain()
     const key = String(rawKey ?? '').trim()
     const def = currentTypes.find((t) => t.key === key)
     if (!def) throw new EnvError('env/unknown-type', `类型 "${key}" 不存在。`, 404)
-    if (def.builtin) throw new EnvError('env/type-builtin', `内置类型「${def.label}」不能删除；可以修改它的名称或必填项。`)
-    const t = await table('envs')
-    const users = Array.from(t.keys(), (k) => t.get(k)).filter((raw) => raw && Array.isArray(raw.components) && raw.components.some((c) => c && c.type === key)).map((raw) => raw.id)
+    const users = await typeUsers(key)
     if (users.length) throw new EnvError('env/type-in-use', `类型「${def.label}」正被 ${users.length} 个环境使用（${users.join('、')}），请先修改或删除这些环境中的对应内容。`, 409)
     const tt = await table('types')
-    await tt.delete(key)
+    if (def.builtin) {
+      await tt.put(key, typeSchema.parse({ key, label: def.label, category: def.category, required: normalizeRequired(def.category, def.required), deleted: true }))
+    } else {
+      await tt.delete(key)
+    }
     refreshTypes(Array.from(tt.keys(), (k) => tt.get(k)))
-    return typesView(currentTypes)
+    return typeState()
+  }
+
+  /** 恢复已删除的内置类型（恢复为默认名称与必填项） */
+  async function restoreType(rawKey) {
+    await domain()
+    const key = String(rawKey ?? '').trim()
+    const builtin = BUILTIN_TYPES.find((t) => t.key === key)
+    if (!builtin) throw new EnvError('env/invalid-type', `类型 "${key}" 不是内置类型，无需恢复；自定义类型请重新添加。`)
+    const tt = await table('types')
+    if (!currentTypes.some((t) => t.key === key)) await tt.delete(key)
+    refreshTypes(Array.from(tt.keys(), (k) => tt.get(k)))
+    return typeState()
   }
 
   async function readSecrets(id) {
@@ -969,9 +1083,10 @@ export function createStore(ctx, types = [...BUILTIN_TYPES], extra = []) {
   return {
     ready: () => domain(),
     types: () => typesView(currentTypes),
+    typeState,
     list, get, secrets, save, setComponent, removeComponent, remove,
     getSettings, viewSettings, saveSettings,
-    saveType, deleteType,
+    saveType, deleteType, restoreType,
   }
 }
 
@@ -989,7 +1104,7 @@ const str = (description, extra = {}) => ({ type: 'string', description, ...extr
 const SECRET_KEYS = /password$/i
 const maskSecrets = (args) => Object.fromEntries(Object.entries(args ?? {}).map(([key, value]) => [key, SECRET_KEYS.test(key) && value ? '***' : value]))
 const accountSummary = (account) => `${account.username}${account.hasPassword ? '（密码已保存）' : '（未设密码）'}`
-const SOURCE_LABELS = { custom: '自定义', admin: '同管理面 Web 密码', config: '默认密码', none: '未设置' }
+const SOURCE_LABELS = { custom: '自定义', config: '默认密码', none: '未设置' }
 
 const ID_PARAM = str('环境标识（小写字母、数字、连字符），可用 env_list 查看')
 const COMPONENT_PARAM = str('环境内容标识（组件 key），例如 admin / business / server；省略时按 type 匹配第一个')
@@ -1094,7 +1209,7 @@ function registerTools(ctx, store) {
       url: str('web 类：访问地址（http(s):// 或 IP:端口 / 域名，后者自动补全为 http://）'),
       hostKey: str('web 类：关联的同环境主机内容 key（空 = 取消关联）'),
       webUsername: str('web 类：Web 登录账号（空 = 默认账号）'),
-      webPassword: str('web 类：Web 登录密码（空 = 清除自设密码，恢复继承管理面）'),
+      webPassword: str('web 类：Web 登录密码（空字符串 = 清除自设密码）'),
       backendUsername: str('web 类：后端账号（空 = 默认账号）'),
       backendPassword: str('web 类：后端密码（空 = 清除自设密码，恢复默认）'),
       host: str('server 类：主机地址（IP / 域名，可带端口）'),
@@ -1126,49 +1241,61 @@ function registerTools(ctx, store) {
 
   register({
     name: 'env_types',
-    description: '查看环境内容类型（内置 管理面 / 业务面 / 租户面 / 主机 + 自定义类型）及每种类型的类别与必填项。',
+    description: '查看环境内容类型（内置仅「主机」；管理面 / 业务面 / 租户面等 Web 类型由用户在类型管理中自行添加）及每种类型的类别与必填项。',
     parameters: {},
     output: textOutput,
     isConcurrencySafe: () => true,
     presentCall: () => ({ card: 'generic', title: '查看环境内容类型', kind: 'read' }),
     async execute() {
-      return toJson({ types: store.types() })
+      return toJson(store.typeState())
     },
   })
 
   register({
     name: 'env_type_set',
-    description: '新增或修改环境内容类型。内置类型可改名称与必填项（不能改类别、不能删）；自定义类型可新增，category=web（地址 + Web 登录 + 后端账号）或 server（主机 + 系统账号）。必填项用 requireXxx 布尔设置，未提及的保持不变；主机的主机地址始终必填。',
+    description: '新增或修改环境内容类型。category=web（地址 + Web 登录 + 后端账号，如 管理面 / 业务面 / 租户面 / 运维面）或 server（主机 + 系统账号）。必填项用 requireXxx 布尔设置，未提及的保持不变；主机的主机地址始终必填。对已删除的内置类型调用 = 恢复并自定义。',
     parameters: {
-      key: { type: 'string', required: true, description: '类型标识（小写字母开头，小写字母 / 数字 / 连字符），例如 bastion' },
-      label: str('显示名称，例如 堡垒机'),
+      key: { type: 'string', required: true, description: '类型标识（小写字母开头，小写字母 / 数字 / 连字符），例如 admin' },
+      label: str('显示名称，例如 管理面'),
       category: str('类别（新建后不可修改）', { enum: [...CATEGORIES] }),
       requireUrl: { type: 'boolean', description: 'web 类：地址必填' },
-      requireWebUsername: { type: 'boolean', description: 'web 类：Web 账号必填（有默认账号时始终满足）' },
-      requireWebPassword: { type: 'boolean', description: 'web 类：Web 密码必填（可继承管理面密码）' },
-      requireBackendUsername: { type: 'boolean', description: 'web 类：后端账号必填（有默认账号时始终满足）' },
+      requireWebUsername: { type: 'boolean', description: 'web 类：Web 账号必填（必须显式填写，默认账号不算）' },
+      requireWebPassword: { type: 'boolean', description: 'web 类：Web 密码必填（每个 Web 应用各自设置，不继承）' },
+      requireBackendUsername: { type: 'boolean', description: 'web 类：后端账号必填（必须显式填写，默认账号不算）' },
       requireBackendPassword: { type: 'boolean', description: 'web 类：后端密码必填（可用默认后端密码）' },
       requirePort: { type: 'boolean', description: 'server 类：端口必填' },
       requireAccess: { type: 'boolean', description: 'server 类：登录方式必填（始终有默认值）' },
       requireService: { type: 'boolean', description: 'server 类：服务说明必填' },
-      requireServerUsername: { type: 'boolean', description: 'server 类：系统账号必填（有默认账号时始终满足）' },
+      requireServerUsername: { type: 'boolean', description: 'server 类：系统账号必填（必须显式填写，默认账号不算）' },
       requireServerPassword: { type: 'boolean', description: 'server 类：密码必填（可用默认主机密码）' },
     },
     output: textOutput,
     presentCall: (args) => ({ card: 'generic', title: `${args.label && args.category ? '新增' : '修改'}环境内容类型 ${args.key}`, kind: 'other' }),
     async execute(args) {
-      return toJson({ types: await store.saveType(args) })
+      return toJson(await store.saveType(args))
     },
   })
 
   register({
     name: 'env_type_delete',
-    description: '删除自定义环境内容类型。内置类型不能删除；仍有环境使用该类型时拒绝（env/type-in-use）。',
+    description: '删除环境内容类型（内置的「主机」也可删除，删除后可用 env_type_restore 恢复）。仍有环境使用该类型时拒绝（env/type-in-use）。',
     parameters: { key: { type: 'string', required: true, description: '要删除的类型标识' } },
     output: textOutput,
     presentCall: (args) => ({ card: 'generic', title: `删除环境内容类型 ${args.key}`, kind: 'other' }),
     async execute(args) {
-      return toJson({ types: await store.deleteType(args.key) })
+      return toJson(await store.deleteType(args.key))
+    },
+  })
+
+  register({
+    name: 'env_type_restore',
+    description: '恢复已删除的内置类型（恢复为默认名称与必填项）。',
+    parameters: { key: { type: 'string', required: true, description: '要恢复的内置类型标识，例如 server' } },
+    output: textOutput,
+    isConcurrencySafe: () => true,
+    presentCall: (args) => ({ card: 'generic', title: `恢复环境内容类型 ${args.key}`, kind: 'other' }),
+    async execute(args) {
+      return toJson(await store.restoreType(args.key))
     },
   })
 
@@ -1179,7 +1306,7 @@ function registerTools(ctx, store) {
       webUsername: str('默认 Web 登录账号'),
       backendUsername: str('默认后端账号'),
       serverUsername: str('默认主机系统账号'),
-      backendPassword: str('默认后端密码（空字符串 = 清除，恢复为同管理面 Web 密码）'),
+      backendPassword: str('默认后端密码（空字符串 = 清除，清除后后端密码显示为未设置）'),
       serverPassword: str('默认主机密码（空字符串 = 清除）'),
     },
     output: textOutput,
@@ -1269,7 +1396,7 @@ function registerCommand(ctx, store) {
         if (!id) {
           const [envs, settings] = await Promise.all([store.list(), store.viewSettings()])
           if (!envs.length) return { kind: 'success', text: '还没有环境。可在「环境管理」面板新建，或告诉助手：新建一个开发环境。' }
-          const defaults = `默认账号：Web ${settings.webUsername}，后端 ${settings.backendUsername}，主机 ${settings.serverUsername}（后端密码${settings.hasDefaultBackendPassword ? '已单独设置' : '同管理面 Web 密码'}；主机密码${settings.hasDefaultServerPassword ? '已单独设置' : '各环境单独设置'}）`
+          const defaults = `默认账号：Web ${settings.webUsername}，后端 ${settings.backendUsername}，主机 ${settings.serverUsername}（后端密码${settings.hasDefaultBackendPassword ? '默认使用「默认后端密码」' : '各内容单独设置'}；主机密码${settings.hasDefaultServerPassword ? '默认使用「默认主机密码」' : '各环境单独设置'}）`
           return { kind: 'success', text: `环境列表（${envs.length}）\n${defaults}\n${envs.map(formatEnvLine).join('\n')}` }
         }
         const view = await store.get(id, { reveal })
@@ -1401,12 +1528,13 @@ function registerRoutes(ctx, store) {
       const types = store.types()
       const ok = (result) => json(200, { ok: true, result })
 
-      if (segments[0] === 'types' && segments.length === 1 && method === 'GET') return ok({ types })
+      if (segments[0] === 'types' && segments.length === 1 && method === 'GET') return ok(store.typeState())
       if (segments[0] === 'types' && segments.length === 2 && method === 'POST') {
         const body = await readJsonBody(request)
-        return ok({ types: await store.saveType({ ...(body && typeof body === 'object' && !Array.isArray(body) ? body : {}), key: segments[1] }) })
+        return ok(await store.saveType({ ...(body && typeof body === 'object' && !Array.isArray(body) ? body : {}), key: segments[1] }))
       }
-      if (segments[0] === 'types' && segments.length === 2 && method === 'DELETE') return ok({ types: await store.deleteType(segments[1]) })
+      if (segments[0] === 'types' && segments.length === 2 && method === 'DELETE') return ok(await store.deleteType(segments[1]))
+      if (segments[0] === 'types' && segments.length === 3 && segments[2] === 'restore' && method === 'POST') return ok(await store.restoreType(segments[1]))
       if (segments[0] === 'settings' && segments.length === 1 && method === 'GET') return ok({ settings: await store.viewSettings() })
       if (segments[0] === 'settings' && segments.length === 1 && method === 'POST') return ok({ settings: await store.saveSettings(await readJsonBody(request)) })
       if (segments[0] !== 'envs') throw new EnvError('env/not-found', `未知接口：${method} ${url.pathname}`, 404)

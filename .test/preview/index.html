@@ -44,13 +44,15 @@
   // ---- 与 Host (index.js) 相同语义的迷你实现：环境 = 环境级字段 + 环境内容列表 ----
   const at = '2026-11-28T09:12:00.000Z';
   const DEFAULT_REQUIRED = { web: { url: true, webPassword: true }, console: { url: true }, server: { host: true } };
+  // v1.5：内置只有「主机」；管理面 / 业务面 / 租户面 / Web 控制台都是用户自定义的 Web 类型
   const TYPES = [
-    { key: 'admin', label: '管理面', category: 'web', builtin: true, required: Object.assign({}, DEFAULT_REQUIRED.web) },
-    { key: 'business', label: '业务面', category: 'web', builtin: true, required: Object.assign({}, DEFAULT_REQUIRED.web) },
-    { key: 'tenant', label: '租户面', category: 'web', builtin: true, required: Object.assign({}, DEFAULT_REQUIRED.web) },
-    { key: 'console', label: 'Web 控制台', category: 'web', builtin: true, required: Object.assign({}, DEFAULT_REQUIRED.console) },
     { key: 'server', label: '主机', category: 'server', builtin: true, required: Object.assign({}, DEFAULT_REQUIRED.server) },
+    { key: 'admin', label: '管理面', category: 'web', builtin: false, required: Object.assign({}, DEFAULT_REQUIRED.web) },
+    { key: 'business', label: '业务面', category: 'web', builtin: false, required: Object.assign({}, DEFAULT_REQUIRED.web) },
+    { key: 'tenant', label: '租户面', category: 'web', builtin: false, required: Object.assign({}, DEFAULT_REQUIRED.web) },
+    { key: 'console', label: 'Web 控制台', category: 'web', builtin: false, required: Object.assign({}, DEFAULT_REQUIRED.console) },
   ];
+  const DELETED = []; // 已删除的内置类型（tombstone）
   const typeOf = (key) => TYPES.find((t) => t.key === key) || { key, label: key, category: 'web', builtin: false, required: {} };
   const BUILTIN = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' };
   const SETTINGS = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' };
@@ -104,8 +106,6 @@
   function resolve(id) {
     const meta = META.find((e) => e.id === id);
     const components = []; const accounts = {};
-    const adminWithPw = meta.components.find((c) => c.type === 'admin' && secretsOf(id, c.key).webPassword);
-    const adminWebPw = adminWithPw ? secretsOf(id, adminWithPw.key).webPassword : '';
     // 第一遍：主机信息（供 Web 内容关联展示）
     const hostView = {};
     for (const c of meta.components) {
@@ -125,10 +125,10 @@
         components.push({ key: c.key, type: t.key, typeLabel: t.label, category: 'server', name: c.name, host: c.host, port: c.port, access, accessLabel: ACCESS_LABEL[access], service: c.service, account, links });
         accounts[c.key] = { server: { username, password, source } };
       } else {
-        const webPassword = s.webPassword || (t.key === 'admin' ? '' : adminWebPw);
-        const webSource = s.webPassword ? 'custom' : (t.key !== 'admin' && adminWebPw ? 'admin' : 'none');
-        const backendPassword = s.backendPassword || DEFAULTS.backendPassword || webPassword;
-        const backendSource = s.backendPassword ? 'custom' : (DEFAULTS.backendPassword ? 'config' : (webPassword ? 'admin' : 'none'));
+        const webPassword = s.webPassword || '';
+        const webSource = s.webPassword ? 'custom' : 'none';
+        const backendPassword = s.backendPassword || DEFAULTS.backendPassword || '';
+        const backendSource = s.backendPassword ? 'custom' : (DEFAULTS.backendPassword ? 'config' : 'none');
         const web = { username: c.webUsername || SETTINGS.webUsername, usernameSource: c.webUsername ? 'custom' : 'default', hasPassword: !!webPassword, passwordSource: webSource };
         const backend = { username: c.backendUsername || SETTINGS.backendUsername, usernameSource: c.backendUsername ? 'custom' : 'default', hasPassword: !!backendPassword, passwordSource: backendSource };
         // 所在主机：关联的主机被删除后静默忽略（与 Host viewOf 一致）
@@ -231,7 +231,7 @@
     const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
     const fail = (pair) => reply(pair[0], pair[1]);
     const u = String(url);
-    if (u.endsWith('/types')) return ok({ types: TYPES });
+    if (u.endsWith('/types')) return ok({ types: TYPES, deleted: DELETED.slice() });
     // 类型管理：新增 / 修改 / 删除（与 index.js createStore.saveType / deleteType 语义一致）
     const tm = /^\/api\/env-manager\/types\/([^/]+)$/.exec(u);
     if (tm) {
@@ -247,17 +247,28 @@
           ? Object.assign(existing, { label, required: Object.assign({}, existing.required, input.required || {}) })
           : { key, label, category, builtin: false, required: Object.assign({}, DEFAULT_REQUIRED[category], input.required || {}) };
         if (!existing) TYPES.push(row);
-        return ok({ types: TYPES });
+        const di = DELETED.findIndex((d) => d.key === key);
+        if (di >= 0) DELETED.splice(di, 1);
+        return ok({ types: TYPES, deleted: DELETED.slice() });
       }
       if (method === 'DELETE') {
         const idx = TYPES.findIndex((t) => t.key === key);
         if (idx < 0) return reply(404, { ok: false, code: 'env/unknown-type', error: `类型 "${key}" 不存在。` });
-        if (TYPES[idx].builtin) return reply(400, { ok: false, code: 'env/type-builtin', error: `内置类型「${TYPES[idx].label}」不能删除；可以修改它的名称或必填项。` });
         const users = META.filter((e) => e.components.some((c) => c.type === key)).map((e) => e.id);
         if (users.length) return reply(409, { ok: false, code: 'env/type-in-use', error: `类型「${TYPES[idx].label}」正被 ${users.length} 个环境使用（${users.join('、')}），请先修改或删除这些环境中的对应内容。` });
-        TYPES.splice(idx, 1);
-        return ok({ types: TYPES });
+        const removed = TYPES.splice(idx, 1)[0];
+        if (removed.builtin) DELETED.push({ key: removed.key, label: removed.label, category: removed.category });
+        return ok({ types: TYPES, deleted: DELETED.slice() });
       }
+    }
+    const tr = /^\/api\/env-manager\/types\/([^/]+)\/restore$/.exec(u);
+    if (tr && method === 'POST') {
+      const key = decodeURIComponent(tr[1]);
+      const di = DELETED.findIndex((d) => d.key === key);
+      if (di < 0) return reply(400, { ok: false, code: 'env/invalid-type', error: `类型 "${key}" 不是内置类型，无需恢复；自定义类型请重新添加。` });
+      const d = DELETED.splice(di, 1)[0];
+      TYPES.unshift({ key: d.key, label: d.label, category: d.category, builtin: true, required: Object.assign({}, DEFAULT_REQUIRED[d.category]) });
+      return ok({ types: TYPES, deleted: DELETED.slice() });
     }
     if (view === 'error' && u.endsWith('/envs') && method === 'GET') return reply(500, { ok: false, code: 'env/storage', error: '无法读取环境列表：存储后端未就绪' });
     if (u.endsWith('/settings')) {
@@ -336,7 +347,7 @@
     case 'card': tree = page(h('div', { className: 'dem-grid' }, h(I.EnvCard, cardProps(byId('prod'))), h(I.EnvCard, cardProps(byId('uat'))), h(I.EnvCard, cardProps(byId('dns'))))); break;
     case 'card-compact': tree = h('div', { className: 'harness-side' }, h('div', { className: 'dem-panel' }, h(I.EnvCard, Object.assign({ compact: true }, cardProps(byId('jump')))))); break;
     case 'settings': tree = page(h('div', { style: { minHeight: '100vh' } }, h(I.SettingsDialog, { settings, onClose: noop, onSaved: noop }))); break;
-    case 'types': tree = page(h('div', { style: { minHeight: '100vh' } }, h(I.TypesDialog, { types: TYPES, settings, onClose: noop, onSaved: noop }))); break;
+    case 'types': tree = page(h('div', { style: { minHeight: '100vh' } }, h(I.TypesDialog, { types: TYPES, deleted: DELETED, settings, onClose: noop, onSaved: noop }))); break;
     case 'header': tree = page(h('div', { className: 'dem-row', style: { gap: 12, alignItems: 'center' } }, h(I.OpenButton, { ctx }), h(I.PanelIcon, { size: 16 }), h(I.PanelIcon, { size: 18 }))); break;
     default: tree = h('div', null, 'unknown view');
   }

@@ -41,11 +41,11 @@ globalThis.document = {
 
 // ---- fixtures: Host viewOf() / accountsOf() shapes (v4)
 const TYPES = [
-  { key: 'admin', label: '管理面', category: 'web', builtin: true, required: { url: true, webPassword: true } },
-  { key: 'business', label: '业务面', category: 'web', builtin: true, required: { url: true, webPassword: true } },
-  { key: 'tenant', label: '租户面', category: 'web', builtin: true, required: { url: true, webPassword: true } },
-  { key: 'console', label: 'Web 控制台', category: 'web', builtin: true, required: { url: true } },
   { key: 'server', label: '主机', category: 'server', builtin: true, required: { host: true } },
+  { key: 'admin', label: '管理面', category: 'web', builtin: false, required: { url: true, webPassword: true } },
+  { key: 'business', label: '业务面', category: 'web', builtin: false, required: { url: true, webPassword: true } },
+  { key: 'tenant', label: '租户面', category: 'web', builtin: false, required: { url: true, webPassword: true } },
+  { key: 'console', label: 'Web 控制台', category: 'web', builtin: false, required: { url: true } },
 ]
 const SETTINGS = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: true, hasDefaultServerPassword: false }
 const AT = '2026-12-01T08:00:00.000Z'
@@ -59,11 +59,11 @@ const ENV = {
       { username: 'admin', usernameSource: 'default', hasPassword: true, passwordSource: 'custom' },
       { username: 'sopuser', usernameSource: 'default', hasPassword: true, passwordSource: 'config' }),
     web('business', 'business', '业务面', 'http://1.1.1.1:31943/',
-      { username: 'devuser', usernameSource: 'custom', hasPassword: true, passwordSource: 'admin' },
-      { username: 'sopuser', usernameSource: 'default', hasPassword: true, passwordSource: 'admin' },
+      { username: 'devuser', usernameSource: 'custom', hasPassword: true, passwordSource: 'custom' },
+      { username: 'sopuser', usernameSource: 'default', hasPassword: true, passwordSource: 'config' },
       { hostKey: 'server', host: HOST_OBJ }),
     web('tenant', 'tenant', '租户面', 'https://tenant.dev.example.com/',
-      { username: 'admin', usernameSource: 'default', hasPassword: true, passwordSource: 'admin' },
+      { username: 'admin', usernameSource: 'default', hasPassword: true, passwordSource: 'custom' },
       { username: 'sopuser', usernameSource: 'default', hasPassword: false, passwordSource: 'none' }),
     { key: 'server', type: 'server', typeLabel: '主机', category: 'server', host: '1.1.1.1', port: 22, access: 'ssh', accessLabel: 'SSH', service: '应用服务器',
       account: { username: 'root', usernameSource: 'default', hasPassword: true, passwordSource: 'custom' },
@@ -89,8 +89,8 @@ const MIXED = {
 }
 const ACCOUNTS = {
   admin: { web: { username: 'admin', password: 'adminpw', source: 'custom' }, backend: { username: 'sopuser', password: 'be-default', source: 'config' } },
-  business: { web: { username: 'devuser', password: 'adminpw', source: 'admin' }, backend: { username: 'sopuser', password: 'be-default', source: 'config' } },
-  tenant: { web: { username: 'admin', password: 'adminpw', source: 'admin' }, backend: { username: 'sopuser', password: null, source: 'none' } },
+  business: { web: { username: 'devuser', password: 'bizpw', source: 'custom' }, backend: { username: 'sopuser', password: 'be-default', source: 'config' } },
+  tenant: { web: { username: 'admin', password: 'tenantpw', source: 'custom' }, backend: { username: 'sopuser', password: null, source: 'none' } },
   server: { server: { username: 'root', password: 'rootpw', source: 'custom' } },
 }
 const SERVER_ACCOUNTS = { server: { server: { username: 'root', password: 'rootpw', source: 'custom' } }, console: { web: { username: 'admin', password: null, source: 'none' }, backend: { username: 'sopuser', password: null, source: 'none' } } }
@@ -103,11 +103,13 @@ globalThis.fetch = async (url, init = {}) => {
   if (url.endsWith('/secrets')) return ok({ accounts: url.includes('/dns/') ? SERVER_ACCOUNTS : ACCOUNTS })
   if (url.endsWith('/settings')) return ok({ settings: { ...SETTINGS, ...(method === 'POST' ? JSON.parse(init.body) : {}) } })
   if (url.endsWith('/envs') && method === 'POST') { const body = JSON.parse(init.body); return ok({ env: { ...ENV, ...body }, created: body.id !== 'dev', settings: SETTINGS, types: TYPES }) }
+  if (url.endsWith('/types')) return ok({ types: TYPES, deleted: [] })
+  if (/\/restore$/.test(url)) return ok({ types: TYPES, deleted: [] })
   if (/\/types\/[^/]+$/.test(url)) {
     const key = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1))
     const body = method === 'POST' ? JSON.parse(init.body) : null
     const next = TYPES.filter((t) => t.key !== key).concat(method === 'POST' ? [{ key, category: 'web', builtin: false, ...body }] : [])
-    return ok({ types: next })
+    return ok({ types: next, deleted: method === 'DELETE' && key === 'server' ? [{ key: 'server', label: '主机', category: 'server' }] : [] })
   }
   if (method === 'DELETE') return ok({ id: 'dev' })
   return { ok: false, status: 404, json: async () => ({ ok: false, error: 'not found' }) }
@@ -118,8 +120,8 @@ assert.ok(loadArg, 'ModuleLoader.load called')
 assert.equal(loadArg.id, '@local/dsh-env-manager')
 const mod = loadArg.factory((name) => depsRequire(name))
 assert.deepEqual(mod.inject, ['slots', 'layout'])
-const { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, SettingsDialog, TypesDialog, Stats, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, saveType, deleteType, formatTime, matches, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES } = mod.__internals
-assert.deepEqual(BUILTIN_TYPES.map((t) => t.key), ['admin', 'business', 'tenant', 'console', 'server'])
+const { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, SettingsDialog, TypesDialog, Stats, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, formatTime, matches, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES } = mod.__internals
+assert.deepEqual(BUILTIN_TYPES.map((t) => t.key), ['server'], 'only 主机 is built-in')
 assert.equal(DEFAULT_SETTINGS.serverUsername, 'root')
 assert.equal(normalizeWebUrl('1.1.1.1:31943'), 'http://1.1.1.1:31943'); assert.equal(normalizeWebUrl('app.example.com/path'), 'http://app.example.com/path'); assert.equal(normalizeWebUrl('[::1]:8443'), 'http://[::1]:8443')
 assert.equal(normalizeWebUrl('https://x.example.com'), 'https://x.example.com'); assert.equal(normalizeWebUrl('mailto:a@b.c'), 'mailto:a@b.c')
@@ -208,8 +210,8 @@ assert.match(cardText, /Web devuser/)
 assert.match(cardText, /后端 sopuser/)
 assert.match(cardText, /Web admin/)
 assert.equal((card.match(/dem-mask/g) || []).length, 6, '5 web/backend passwords + host password → 6 masks (tenant backend has none)')
-assert.match(card, /同管理面/)
-assert.match(card, /dem-src" title="密码来源：默认">默认</); assert.match(card, /dem-src" title="密码来源：同管理面">同管理面</)
+assert.doesNotMatch(card, /同管理面/, 'web passwords are no longer inherited')
+assert.match(card, /dem-src" title="密码来源：默认">默认</)
 assert.equal((card.match(/<a /g) || []).length, 3, 'three urls')
 assert.equal((card.match(/class="dem-host-chip"/g) || []).length, 1, 'business component shows its host chip')
 assert.equal((card.match(/复制登录命令：ssh root@1\.1\.1\.1"/g) || []).length, 4, 'host chip + host row offer the ssh command (title + aria-label each; default port 22 omitted)')
@@ -307,7 +309,7 @@ assert.equal((editHtml.match(/class="dem-comp-editor"/g) || []).length, 4)
 const editorsOf = (html) => html.split('class="dem-comp-editor"').slice(1)
 assert.deepEqual(labels(editorsOf(editHtml)[1]), ['地址', '所在主机', 'Web 账号', 'Web 密码', '后端账号', '后端密码'])
 assert.deepEqual(labels(editorsOf(editHtml)[3]), ['主机地址', '端口', '登录方式', '服务说明', '系统账号', '密码'])
-assert.match(editHtml, /清除自设密码，恢复为同管理面/)
+assert.match(editHtml, /清除自设密码/); assert.doesNotMatch(editHtml, /同管理面/)
 assert.match(editHtml, /清除自设密码，恢复默认/, 'host with a saved password offers reset-to-default')
 assert.match(editHtml, /value="devuser"/)
 assert.doesNotMatch(editHtml, /<input[^>]*value="admin"/, 'default usernames are not written into the inputs (placeholder instead)')
@@ -321,8 +323,8 @@ assert.match(editorsOf(editHtml)[1], /<option value="server" selected="">主机\
 assert.match(editorsOf(editHtml)[0], /<option value="" selected="">不关联<\/option>/)
 assert.doesNotMatch(editorsOf(editHtml)[3], /所在主机/, 'host items have no 所在主机 select')
 // required markers come from the type configuration: web types need url; passwords already saved or inherited are not required
-assert.equal((editHtml.match(/required=""/g) || []).length, 1 + 3 + 1, 'name (id is disabled on edit) + 3 urls + host address; passwords already saved or inherited are not required')
-assert.doesNotMatch(editHtml, /type="password"[^>]*required=""/, 'no password input is required on edit when a password is saved or inherited')
+assert.equal((editHtml.match(/required=""/g) || []).length, 1 + 3 + 1, 'name (id is disabled on edit) + 3 urls + host address; passwords already saved are not required')
+assert.doesNotMatch(editHtml, /type="password"[^>]*required=""/, 'no password input is required on edit when a password is saved')
 assert.deepEqual(requiredOf(TYPES, 'admin'), { url: true, webPassword: true })
 assert.deepEqual(requiredOf(TYPES, 'console'), { url: true })
 assert.deepEqual(requiredOf(TYPES, 'server'), { host: true })
@@ -331,7 +333,8 @@ assert.deepEqual(requiredOf([{ key: 'x', label: 'X', category: 'server' }], 'x')
 const tenantOnlyEnv = { ...ENV, components: [{ ...ENV.components[2], hostKey: undefined, host: undefined, web: { username: 'admin', usernameSource: 'default', hasPassword: false, passwordSource: 'none' } }] }
 const newWebForm = renderToString(h(EnvForm, { initial: tenantOnlyEnv, settings: SETTINGS, types: TYPES, onSaved: noop, onCancel() {} }))
 const tenantOnly = editorsOf(newWebForm)[0] || ''
-assert.doesNotMatch(tenantOnly, /留空则同管理面/, 'no inheritance hint when there is no admin component to inherit from')
+assert.doesNotMatch(tenantOnly, /同管理面/, 'no inheritance hints')
+assert.equal((tenantOnly.match(/type="password"[^>]*required=""/g) || []).length, 1, 'Web password without a saved value is required')
 assert.equal((tenantOnly.match(/required=""/g) || []).length, 2, 'tenant-only env: url + Web password required')
 assert.match(tenantOnly, /<option value="" selected="">不关联<\/option>/, 'no host to link → only 不关联')
 // relaxing a type in 类型管理 removes the markers
@@ -403,8 +406,8 @@ assert.equal(dnsForm.components[0].hasServer, true)
 assert.equal(dnsForm.components[0].serverUsername, '', 'default username is not pre-filled')
 dnsForm.components[0].clearServer = true
 assert.equal(buildInput(dnsForm, TYPES, false).components[0].serverPassword, '')
-assert.equal(componentItem(ENV.components[1], TYPES).hasWeb, false)
-assert.equal(componentItem(ENV.components[1], TYPES).hasBackend, false)
+assert.equal(componentItem(ENV.components[1], TYPES).hasWeb, true, 'business has its own Web password')
+assert.equal(componentItem(ENV.components[1], TYPES).hasBackend, false, 'backend password from the default is not a custom value')
 assert.equal(componentItem(ENV.components[0], TYPES).hasWeb, true)
 assert.equal(componentItem(ENV.components[1], TYPES).url, '1.1.1.1:31943/')
 assert.equal(componentItem(ENV.components[1], TYPES).scheme, 'http')
@@ -465,13 +468,15 @@ assert.match(renderToString(h(SettingsDialog, { settings: { ...SETTINGS, hasDefa
 assert.doesNotMatch(dlg, /服务器/, 'server kind renamed to 主机 in UI text')
 
 // ---- 类型管理 dialog
-const tdlg = renderToString(h(TypesDialog, { types: TYPES, onClose() {}, onSaved: noop }))
+const tdlg = renderToString(h(TypesDialog, { types: TYPES, deleted: [{ key: 'server', label: '主机', category: 'server' }], onClose() {}, onSaved: noop }))
 assert.match(tdlg, /role="dialog"/)
 assert.match(tdlg, /aria-label="类型管理"/)
 assert.match(tdlg, /环境内容类型/)
-assert.equal((tdlg.match(/class="dem-type-row"/g) || []).length, 5, '5 builtin types incl. Web 控制台')
-assert.equal((tdlg.match(/>内置<\/span>/g) || []).length, 5)
-assert.doesNotMatch(tdlg, /删除此类型|确认删除/, 'builtin types cannot be deleted')
+assert.equal((tdlg.match(/class="dem-type-row(?![-a-z])/g) || []).length, 6, '5 types + 1 deleted builtin row')
+assert.equal((tdlg.match(/>内置<\/span>/g) || []).length, 2, 'builtin badge on 主机 and on its deleted row')
+assert.equal((tdlg.match(/删除此类型/g) || []).length, 10, 'every type (builtin included) can be deleted: title + aria-label × 5')
+assert.match(tdlg, /已删除的内置类型/); assert.match(tdlg, />恢复<\/button>/)
+assert.match(tdlg, /任何类型都可以删除/)
 assert.match(tdlg, /新增类型/)
 assert.match(tdlg, /必填：<!-- -->地址、Web 密码/)
 assert.match(tdlg, /必填：<!-- -->主机地址<\/div>/)
@@ -480,9 +485,12 @@ assert.doesNotMatch(tdlg, /Web 控制台地址/, 'consoleUrl field is gone')
 const custom = TYPES.concat([{ key: 'bastion', label: '堡垒机', category: 'server', builtin: false, required: { host: true, port: true } }])
 const tdlgCustom = renderToString(h(TypesDialog, { types: custom, onClose() {}, onSaved: noop }))
 assert.equal((tdlgCustom.match(/class="dem-type-row"/g) || []).length, 6)
-assert.equal((tdlgCustom.match(/删除此类型/g) || []).length, 2, 'title + aria-label on the single custom type')
+assert.equal((tdlgCustom.match(/删除此类型/g) || []).length, 12, 'title + aria-label on all 6 types')
 assert.match(tdlgCustom, /必填：<!-- -->主机地址、端口/)
-assert.equal((tdlgCustom.match(/>内置<\/span>/g) || []).length, 5)
+assert.equal((tdlgCustom.match(/>内置<\/span>/g) || []).length, 1)
+assert.equal((tdlgCustom.match(/>恢复<\/button>/g) || []).length, 0, 'no deleted section without deleted types')
+const noTypesForm = renderToString(h(EnvForm, { settings: SETTINGS, types: [], onSaved: noop, onCancel() {} }))
+assert.match(noTypesForm, /暂无可用类型/); assert.doesNotMatch(noTypesForm, /添加内容/, 'no add button without types')
 assert.deepEqual(TYPE_FIELDS.web, ['url', 'webUsername', 'webPassword', 'backendUsername', 'backendPassword'])
 assert.equal(FIELD_LABELS.host, '主机地址')
 
@@ -514,7 +522,7 @@ fetchCalls.length = 0
 const list = await fetchEnvs()
 assert.deepEqual(list.envs.map((e) => e.id), ['dev', 'dns', 'jump', 'prod'])
 assert.equal(list.settings.backendUsername, 'sopuser')
-assert.deepEqual(list.types.map((t) => t.key), ['admin', 'business', 'tenant', 'console', 'server'])
+assert.deepEqual(list.types.map((t) => t.key), ['server', 'admin', 'business', 'tenant', 'console'])
 assert.equal(fetchCalls[0].init.cache, 'no-store')
 const accounts = await getAccounts('dns')
 assert.deepEqual(accounts, SERVER_ACCOUNTS)
@@ -527,12 +535,19 @@ assert.equal(last.init.headers['content-type'], 'application/json')
 assert.deepEqual(JSON.parse(last.init.body), { webUsername: 'ops' })
 await assert.rejects(api('/nope'), /not found/)
 const typeAfterSave = await saveType('bastion', { label: '堡垒机', category: 'server', required: { host: true, port: true } })
-assert.equal(typeAfterSave.at(-1).key, 'bastion')
+assert.equal(typeAfterSave.types.at(-1).key, 'bastion'); assert.deepEqual(typeAfterSave.deleted, [])
 assert.equal(fetchCalls.at(-1).init.method, 'POST')
 assert.deepEqual(JSON.parse(fetchCalls.at(-1).init.body), { label: '堡垒机', category: 'server', required: { host: true, port: true } })
 const typeAfterDelete = await deleteType('bastion')
-assert.equal(typeAfterDelete.some((t) => t.key === 'bastion'), false)
+assert.equal(typeAfterDelete.types.some((t) => t.key === 'bastion'), false); assert.deepEqual(typeAfterDelete.deleted, [])
 assert.equal(fetchCalls.at(-1).init.method, 'DELETE')
+const typeAfterRestore = await restoreType('server')
+assert.deepEqual(typeAfterRestore.types.map((t) => t.key), ['server', 'admin', 'business', 'tenant', 'console']); assert.deepEqual(typeAfterRestore.deleted, [])
+assert.equal(fetchCalls.at(-1).url, '/api/env-manager/types/server/restore'); assert.equal(fetchCalls.at(-1).init.method, 'POST')
+const typesState = await getTypes()
+assert.deepEqual(typesState, { types: TYPES, deleted: [] })
+assert.equal(newForm([]).components.length, 0, 'no host type → new env starts empty')
+assert.equal(newForm(TYPES).components.length, 1)
 
 // ---- time
 const now = new Date()

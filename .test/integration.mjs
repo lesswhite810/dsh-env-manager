@@ -41,18 +41,18 @@ const ctx = {
   },
 }
 const exec = { agent: undefined, signal: undefined }
-const TOOL_NAMES = ['env_list', 'env_get', 'env_save', 'env_component_set', 'env_component_remove', 'env_types', 'env_type_set', 'env_type_delete', 'env_settings', 'env_delete', 'env_open']
+const TOOL_NAMES = ['env_list', 'env_get', 'env_save', 'env_component_set', 'env_component_remove', 'env_types', 'env_type_set', 'env_type_delete', 'env_settings', 'env_delete', 'env_open', 'env_type_restore']
 
 assert.equal(name, 'env-manager')
 assert.deepEqual(inject, ['tools', 'storageDomain', 'credentials'])
 apply(ctx, { extraTypes: [{ key: 'bastion', label: '堡垒机', category: 'server' }] })
-assert.equal(tools.size, 11, 'eleven tools registered')
+assert.equal(tools.size, 12, 'twelve tools registered')
 for (const tool of TOOL_NAMES) assert.ok(tools.has(tool), tool)
 assert.ok(commands.has('env'))
 assert.equal(routes.length, 1)
 assert.equal(routes[0].path, '/api/env-manager')
 assert.equal(routes[0].kind, 'prefix')
-console.log('✓ apply registers 11 tools, /env command, prefix route')
+console.log('✓ apply registers 12 tools, /env command, prefix route')
 
 // ---- HTTP helpers ----
 async function call(method, url, body, headers = {}) {
@@ -108,21 +108,30 @@ console.log('✓ auth guard fallback (loopback / bind address / cross-site / ori
 
 // types + empty state
 r = await call('GET', '/api/env-manager/types'); assert.equal(r.status, 200); assert.equal(r.body.ok, true)
-assert.deepEqual(r.body.result.types.map((t) => t.key), ['admin', 'business', 'tenant', 'console', 'server', 'bastion'])
-assert.equal(r.body.result.types[5].category, 'server'); assert.equal(r.body.result.types[5].builtin, false)
-assert.deepEqual(r.body.result.types[0].required, { url: true, webPassword: true }, 'builtin web types require url + web account')
-assert.deepEqual(r.body.result.types[3].required, { url: true }, 'Web 控制台 only needs a url'); assert.deepEqual(r.body.result.types[4].required, { host: true }); assert.deepEqual(r.body.result.types[5].required, { host: true }, 'config seed without required flags')
-assert.equal(r.body.result.types[4].label, '主机')
+assert.deepEqual(r.body.result.types.map((t) => t.key), ['server', 'bastion'], 'fresh install: only 主机 is builtin (plus config extraTypes)')
+assert.deepEqual(r.body.result.deleted, [])
+assert.equal(r.body.result.types[0].builtin, true); assert.equal(r.body.result.types[0].label, '主机'); assert.deepEqual(r.body.result.types[0].required, { host: true })
+assert.equal(r.body.result.types[1].builtin, false); assert.equal(r.body.result.types[1].category, 'server'); assert.deepEqual(r.body.result.types[1].required, { host: true }, 'config seed without required flags')
 r = await call('GET', '/api/env-manager/envs'); assert.equal(r.status, 200)
 assert.deepEqual(r.body.result.envs, [])
 assert.deepEqual(r.body.result.settings, { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: false, hasDefaultServerPassword: false })
-assert.equal(r.body.result.types.length, 6)
-console.log('✓ GET /types + GET /envs empty, default settings')
+assert.equal(r.body.result.types.length, 2)
+// the user adds web types (what the 1.5 upgrade does automatically for in-use former builtins)
+for (const [key, label, extra] of [['admin', '管理面', {}], ['business', '业务面', {}], ['tenant', '租户面', {}], ['console', 'Web 控制台', { requireWebPassword: false }]]) {
+  r = await call('POST', `/api/env-manager/types/${key}`, { label, category: 'web', ...extra }); assert.equal(r.status, 200, JSON.stringify(r.body))
+}
+r = await call('GET', '/api/env-manager/types')
+assert.deepEqual(r.body.result.types.map((t) => t.key), ['server', 'admin', 'business', 'tenant', 'console', 'bastion'])
+assert.equal(r.body.result.types[1].builtin, false, 'former builtins are ordinary custom types')
+assert.deepEqual(r.body.result.types[1].required, { url: true, webPassword: true }, 'new web types default to url + web password')
+assert.deepEqual(r.body.result.types[4].required, { url: true }, 'Web 控制台 only needs a url'); assert.deepEqual(r.body.result.types[5].required, { host: true })
+r = await call('GET', '/api/env-manager/envs'); assert.equal(r.body.result.types.length, 6)
+console.log('✓ GET /types (builtin 主机 only) + web types added by the user + GET /envs empty, default settings')
 
 // create — admin web password comes from the admin component; web types need a url; url may be IP:端口 (auto http://); hostKey '#n' links to a host in the same batch
 r = await call('POST', '/api/env-manager/envs', { id: 'My Dev', name: '开发环境', version: 'v1.0.0', tags: 'dev, web', components: [
   { type: 'admin', url: 'https://admin.dev.example.com', webPassword: 'adminpw' },
-  { type: 'business', url: 'dev.example.com:31943', webUsername: 'devuser', hostKey: '#3' },
+  { type: 'business', url: 'dev.example.com:31943', webUsername: 'devuser', webPassword: 'bizpw', hostKey: '#3' },
   { type: 'server', host: '192.168.1.53', service: 'DNS' },
   { type: 'console', url: '192.168.1.53:8443/', hostKey: '#3' },
 ] })
@@ -138,7 +147,7 @@ assert.equal(env.components[1].url, 'http://dev.example.com:31943', 'bare host:p
 assert.equal(env.components[1].host.summary, '192.168.1.53（SSH）'); assert.equal(env.components[1].host.loginCommand, 'ssh root@192.168.1.53')
 assert.equal(env.components[3].url, 'http://192.168.1.53:8443/'); assert.equal(env.components[3].hostKey, 'server')
 assert.deepEqual(env.components[2].links, [{ key: 'business', typeLabel: '业务面' }, { key: 'console', typeLabel: 'Web 控制台' }], 'host lists the web components linked to it')
-assert.deepEqual(creds.get('envmanager/my-dev'), { kind: 'grant', payload: { components: { admin: { webPassword: 'adminpw' } } } })
+assert.deepEqual(creds.get('envmanager/my-dev'), { kind: 'grant', payload: { components: { admin: { webPassword: 'adminpw' }, business: { webPassword: 'bizpw' } } } })
 assert.equal(JSON.stringify(env).includes('adminpw'), false, 'no plaintext in view')
 r = await call('POST', '/api/env-manager/envs', { id: 'bare', name: '空环境' })
 assert.equal(r.status, 200); assert.equal(r.body.result.created, true); assert.deepEqual(r.body.result.env.components, [], 'components optional')
@@ -164,9 +173,9 @@ console.log('✓ POST /envs creates env + credential grant; validation codes')
 // secrets + get
 r = await call('GET', '/api/env-manager/envs/my-dev/secrets'); assert.equal(r.status, 200)
 let accounts = r.body.result.accounts
-assert.deepEqual(accounts.admin, { web: { username: 'admin', usernameSource: 'default', hasPassword: true, passwordSource: 'custom', password: 'adminpw' }, backend: { username: 'sopuser', usernameSource: 'default', hasPassword: true, passwordSource: 'admin', password: 'adminpw' } })
-assert.equal(accounts.business.web.username, 'devuser'); assert.equal(accounts.business.web.password, 'adminpw'); assert.equal(accounts.business.web.passwordSource, 'admin')
-assert.equal(accounts.business.backend.passwordSource, 'admin')
+assert.deepEqual(accounts.admin, { web: { username: 'admin', usernameSource: 'default', hasPassword: true, passwordSource: 'custom', password: 'adminpw' }, backend: { username: 'sopuser', usernameSource: 'default', hasPassword: false, passwordSource: 'none' } })
+assert.equal(accounts.business.web.username, 'devuser'); assert.equal(accounts.business.web.password, 'bizpw'); assert.equal(accounts.business.web.passwordSource, 'custom', 'each web app carries its own password')
+assert.equal(accounts.business.backend.passwordSource, 'none')
 assert.equal(accounts.server.server.username, 'root'); assert.equal(accounts.server.server.hasPassword, false)
 r = await call('GET', '/api/env-manager/envs/my-dev'); assert.equal(r.status, 200); assert.equal(r.body.result.env.id, 'my-dev'); assert.equal(r.body.result.settings.webUsername, 'admin'); assert.equal(r.body.result.types.length, 6)
 assert.equal(r.body.result.env.components[1].web.hasPassword, true); assert.equal(r.body.result.env.components[1].web.password, undefined)
@@ -179,7 +188,7 @@ r = await call('POST', '/api/env-manager/envs/my-dev', { version: 'v1.1.0', chan
   { key: 'admin', url: 'https://admin2.dev.example.com' },
   { key: 'business', webPassword: 'bizpw', hostKey: 'server' },
   { key: 'server', host: '10.0.0.53', port: 2222 },
-  { type: 'business', url: 'https://bi.dev.example.com', name: '报表服务' },
+  { type: 'business', url: 'https://bi.dev.example.com', name: '报表服务', webPassword: 'bipw' },
   { key: 'console' },
 ] })
 assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.result.created, false)
@@ -192,16 +201,19 @@ assert.equal(env.components[1].host.summary, '10.0.0.53:2222（SSH）'); assert.
 assert.deepEqual(env.components[2], { key: 'server', type: 'server', typeLabel: '主机', category: 'server', host: '10.0.0.53', port: 2222, access: 'ssh', accessLabel: 'SSH', service: 'DNS', account: env.components[2].account, links: [{ key: 'business', typeLabel: '业务面' }, { key: 'console', typeLabel: 'Web 控制台' }] })
 assert.equal(env.components[3].name, '报表服务')
 assert.equal(env.components[4].hostKey, 'server')
-assert.deepEqual(creds.get('envmanager/my-dev').payload, { components: { admin: { webPassword: 'adminpw' }, business: { webPassword: 'bizpw' } } })
+assert.deepEqual(creds.get('envmanager/my-dev').payload, { components: { admin: { webPassword: 'adminpw' }, business: { webPassword: 'bizpw' }, 'business-2': { webPassword: 'bipw' } } })
+r = await call('POST', '/api/env-manager/envs/my-dev', { components: [{ key: 'business', webPassword: '' }, { key: 'admin' }, { key: 'business-2' }, { key: 'console' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/missing-field'); assert.match(r.body.error, /业务面.*Web 密码/, 'a required web password cannot be cleared (no inheritance)')
+r = await call('POST', '/api/env-manager/types/business', { required: { url: true, webPassword: false } }); assert.equal(r.status, 200, JSON.stringify(r.body))
 r = await call('POST', '/api/env-manager/envs/my-dev', { components: [{ key: 'business', webPassword: '' }, { key: 'admin' }, { key: 'server', host: '10.0.0.53', port: 2222 }, { key: 'business-2' }, { key: 'console', hostKey: '' }] })
 env = r.body.result.env
 assert.deepEqual(env.components.map((c) => c.key), ['business', 'admin', 'server', 'business-2', 'console'], 'components follow the submitted order')
 assert.equal(env.components[4].hostKey, undefined, "hostKey '' clears the link")
 const byKey = Object.fromEntries(env.components.map((c) => [c.key, c]))
-assert.equal(byKey.business.web.passwordSource, 'admin', 'cleared password inherits from admin again')
+assert.equal(byKey.business.web.passwordSource, 'none', 'cleared password stays empty')
 assert.equal(byKey.admin.url, 'https://admin2.dev.example.com')
 assert.equal(env.versionHistory.length, 1)
-assert.deepEqual(creds.get('envmanager/my-dev').payload, { components: { admin: { webPassword: 'adminpw' } } })
+assert.deepEqual(creds.get('envmanager/my-dev').payload, { components: { admin: { webPassword: 'adminpw' }, 'business-2': { webPassword: 'bipw' } } })
+r = await call('POST', '/api/env-manager/types/business', { required: { url: true, webPassword: true } }); assert.equal(r.status, 200)
 r = await call('POST', '/api/env-manager/envs/my-dev', { id: 'other', name: '改名' }); assert.equal(r.body.result.env.id, 'my-dev', 'path id wins'); assert.equal(envsTable.get('other'), undefined)
 r = await call('POST', '/api/env-manager/envs/my-dev', { components: [{ key: 'nope', url: 'https://x' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/component-not-found', 'unknown key in a whole-list save is a validation error')
 r = await call('POST', '/api/env-manager/envs/my-dev', { components: [{ key: 'admin' }, { key: 'admin' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/duplicate-key')
@@ -213,10 +225,10 @@ let out = JSON.parse(await run('env_save', { id: 'test', name: '测试环境', v
 assert.equal(out.created, true); assert.deepEqual(out.saved.components, []); assert.equal(out.types.length, 6)
 out = JSON.parse(await run('env_component_set', { id: 'test', type: 'admin', url: 'https://admin.test.example.com', webPassword: 'tpw' }))
 assert.deepEqual(out.env.components.map((c) => c.key), ['admin']); assert.equal(out.types.length, 6)
-out = JSON.parse(await run('env_component_set', { id: 'test', type: 'business', url: 'https://test.example.com' }))
+out = JSON.parse(await run('env_component_set', { id: 'test', type: 'business', url: 'https://test.example.com', webPassword: 'bpw' }))
 assert.deepEqual(out.env.components.map((c) => c.key), ['admin', 'business'])
 out = JSON.parse(await run('env_component_set', { id: 'test', key: 'business', backendPassword: 'bp', webUsername: 'biz' }))
-assert.equal(out.env.components[1].web.username, 'biz'); assert.equal(out.env.components[1].web.passwordSource, 'admin'); assert.equal(out.env.components[1].backend.passwordSource, 'custom')
+assert.equal(out.env.components[1].web.username, 'biz'); assert.equal(out.env.components[1].web.passwordSource, 'custom'); assert.equal(out.env.components[1].backend.passwordSource, 'custom')
 out = JSON.parse(await run('env_component_set', { id: 'test', type: 'server', host: 'dns.test.example.com', port: 53, service: 'DNS' }))
 assert.deepEqual(out.env.components.map((c) => c.key), ['admin', 'business', 'server']); assert.equal(out.env.components[2].account.username, 'root')
 out = JSON.parse(await run('env_component_set', { id: 'test', type: 'bastion', host: '10.1.1.1' }))
@@ -225,7 +237,7 @@ out = JSON.parse(await run('env_component_set', { id: 'test', key: 'business', h
 assert.equal(out.env.components[1].host.summary, 'dns.test.example.com:53（SSH）'); assert.equal(out.env.components[1].host.loginCommand, 'ssh root@dns.test.example.com -p 53'); assert.equal(out.env.components[2].links.length, 1)
 out = JSON.parse(await run('env_component_set', { id: 'test', type: 'console', url: '10.1.1.1:8443', hostKey: '#4' }))
 assert.equal(out.env.components[4].url, 'http://10.1.1.1:8443'); assert.equal(out.env.components[4].hostKey, 'bastion', '#序号 refers to the nth component of the saved list')
-out = JSON.parse(await run('env_component_set', { id: 'test', type: 'admin', url: '1.1.1.1:31943', hostKey: 'bastion' }))
+out = JSON.parse(await run('env_component_set', { id: 'test', type: 'admin', url: '1.1.1.1:31943', hostKey: 'bastion', webPassword: 'a2pw' }))
 assert.equal(out.env.components[5].url, 'http://1.1.1.1:31943'); assert.equal(out.env.components[5].host.summary, '10.1.1.1（SSH）')
 await assert.rejects(run('env_component_set', { id: 'test', key: 'business', hostKey: 'admin' }), (e) => e.code === 'env/invalid-host-link')
 out = JSON.parse(await run('env_component_set', { id: 'test', key: 'business', type: 'tenant' }))
@@ -241,7 +253,7 @@ assert.equal(out.env.components[1].hostKey, undefined, 'removing a host drops th
 assert.equal(out.env.components[3].hostKey, 'bastion', 'links to other hosts survive')
 assert.equal(creds.get('envmanager/test').payload.components.server, undefined)
 await assert.rejects(run('env_component_remove', { id: 'test', key: 'server' }), (e) => e.code === 'env/component-not-found')
-assert.deepEqual(creds.get('envmanager/test').payload, { components: { admin: { webPassword: 'tpw' }, tenant: { backendPassword: 'bp' } } }, 'passwords follow the renamed component; removed server secrets are gone')
+assert.deepEqual(creds.get('envmanager/test').payload, { components: { admin: { webPassword: 'tpw' }, tenant: { webPassword: 'bpw', backendPassword: 'bp' }, 'admin-2': { webPassword: 'a2pw' } } }, 'passwords follow the renamed component; removed server secrets are gone')
 console.log('✓ tools env_save / env_component_set / env_component_remove')
 
 // tools: env_list / env_get / env_open + masking
@@ -251,7 +263,7 @@ assert.equal(out.settings.webUsername, 'admin'); assert.equal(out.types.length, 
 out = JSON.parse(await run('env_get', { id: 'test' }))
 assert.equal(out.env.components[0].web.hasPassword, true); assert.equal(JSON.stringify(out).includes('tpw'), false)
 out = JSON.parse(await run('env_get', { id: 'test', revealSecrets: true }))
-assert.equal(out.env.components[0].web.password, 'tpw'); assert.equal(out.env.components[1].web.password, 'tpw'); assert.equal(out.env.components[1].backend.password, 'bp'); assert.equal(out.env.components[2].typeLabel, '堡垒机'); assert.equal(out.env.components[2].account.password, undefined, 'bastion (server category) has no password set')
+assert.equal(out.env.components[0].web.password, 'tpw'); assert.equal(out.env.components[1].web.password, 'bpw'); assert.equal(out.env.components[1].backend.password, 'bp'); assert.equal(out.env.components[2].typeLabel, '堡垒机'); assert.equal(out.env.components[2].account.password, undefined, 'bastion (server category) has no password set')
 await assert.rejects(run('env_get', { id: 'nope' }), (e) => e.code === 'env/not-found')
 out = await run('env_open', { id: 'my-dev' })
 assert.match(out, /my-dev/); assert.match(out, /\[https:\/\/bi\.dev\.example\.com\](\(https:\/\/bi\.dev\.example\.com\))/); assert.match(out, /报表服务/); assert.match(out, /10\.0\.0\.53:2222/); assert.match(out, /ssh root@10\.0\.0\.53 -p 2222/)
@@ -282,7 +294,7 @@ r = await call('POST', '/api/env-manager/settings', { serverPassword: '' }); ass
 assert.deepEqual(creds.get('envmanager/defaults').payload, { backendPassword: 'be-default' })
 r = await call('POST', '/api/env-manager/settings', { backendPassword: '' }); assert.equal(r.body.result.settings.hasDefaultBackendPassword, false)
 assert.equal(creds.get('envmanager/defaults'), undefined)
-r = await call('GET', '/api/env-manager/envs/test/secrets'); assert.equal(r.body.result.accounts.admin.backend.passwordSource, 'admin', 'without default, backend password follows admin web password')
+r = await call('GET', '/api/env-manager/envs/test/secrets'); assert.equal(r.body.result.accounts.admin.backend.passwordSource, 'none', 'without default, backend password is unset')
 out = JSON.parse(await run('env_settings', { serverUsername: 'ops' })); assert.equal(out.settings.serverUsername, 'ops')
 out = JSON.parse(await run('env_settings', {})); assert.equal(out.settings.serverUsername, 'ops')
 console.log('✓ env_settings / /settings')
@@ -294,7 +306,7 @@ assert.equal(types.find((t) => t.key === 'bastion').label, '堡垒机（跳板�
 assert.deepEqual(typesTable.get('bastion'), { key: 'bastion', label: '堡垒机（跳板）', category: 'server', required: { port: true, host: true } }, 'custom type row persisted')
 r = await call('POST', '/api/env-manager/types/db', { label: '数据库', category: 'server', required: { service: true } }); assert.equal(r.status, 200, JSON.stringify(r.body))
 types = r.body.result.types
-assert.deepEqual(types.map((t) => t.key), ['admin', 'business', 'tenant', 'console', 'server', 'bastion', 'db'])
+assert.deepEqual(types.map((t) => t.key), ['server', 'admin', 'business', 'tenant', 'console', 'bastion', 'db'])
 assert.deepEqual(types.find((t) => t.key === 'db'), { key: 'db', label: '数据库', category: 'server', builtin: false, required: { service: true, host: true } })
 r = await call('POST', '/api/env-manager/types/admin', { label: '管理后台' }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.result.types.find((t) => t.key === 'admin').label, '管理后台')
 assert.deepEqual(typesTable.get('admin'), { key: 'admin', label: '管理后台', category: 'web', required: { url: true, webPassword: true } }, 'builtin row keeps its default required flags when only the label changes')
@@ -303,7 +315,7 @@ assert.equal(typesTable.get('admin').label, '管理后台', 'refused update leav
 r = await call('POST', '/api/env-manager/types/admin', { label: '' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-type')
 r = await call('POST', '/api/env-manager/types/Bad Key', { label: 'x' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-type')
 r = await call('POST', '/api/env-manager/types/new1', { label: '新类型', category: 'db' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-type')
-r = await call('DELETE', '/api/env-manager/types/admin'); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/type-builtin')
+r = await call('DELETE', '/api/env-manager/types/admin'); assert.equal(r.status, 409); assert.equal(r.body.code, 'env/type-in-use', 'former builtins are ordinary types; admin is in use')
 r = await call('DELETE', '/api/env-manager/types/bastion'); assert.equal(r.status, 409); assert.equal(r.body.code, 'env/type-in-use'); assert.match(r.body.error, /test/)
 r = await call('DELETE', '/api/env-manager/types/nope'); assert.equal(r.status, 404); assert.equal(r.body.code, 'env/unknown-type')
 r = await call('DELETE', '/api/env-manager/types/db'); assert.equal(r.status, 200); assert.equal(r.body.result.types.length, 6); assert.equal(typesTable.get('db'), undefined)
@@ -320,11 +332,11 @@ assert.deepEqual(out.types.find((t) => t.key === 'report'), { key: 'report', lab
 out = JSON.parse(await run('env_type_set', { key: 'bastion', requirePort: false, requireService: true }))
 assert.deepEqual(out.types.find((t) => t.key === 'bastion').required, { service: true, host: true }, 'flat requireXxx flags merge over the stored set')
 await assert.rejects(run('env_component_set', { id: 'bare', type: 'report' }), (e) => e.code === 'env/missing-field' && /报表.*地址/.test(e.message), 'custom web type enforces its url flag')
-out = JSON.parse(await run('env_component_set', { id: 'bare', type: 'report', url: 'https://r.example.com', webPassword: 'rpw' }))
+out = JSON.parse(await run('env_component_set', { id: 'bare', type: 'report', url: 'https://r.example.com', webPassword: 'rpw', backendPassword: 'rbp' }))
 assert.deepEqual(out.env.components.map((c) => [c.key, c.typeLabel]), [['report', '报表']])
 await assert.rejects(run('env_component_set', { id: 'bare', type: 'bastion', host: '10.1.1.1' }), (e) => e.code === 'env/missing-field' && /堡垒机（跳板）.*服务说明/.test(e.message), 'custom server type enforces its service flag')
 await assert.rejects(run('env_type_delete', { key: 'report' }), (e) => e.code === 'env/type-in-use' && e.status === 409)
-await assert.rejects(run('env_type_delete', { key: 'server' }), (e) => e.code === 'env/type-builtin')
+await assert.rejects(run('env_type_delete', { key: 'server' }), (e) => e.code === 'env/type-in-use' && e.status === 409, 'builtin 主机 is deletable, but other envs still use it')
 out = JSON.parse(await run('env_component_remove', { id: 'bare', key: 'report' }))
 out = JSON.parse(await run('env_type_delete', { key: 'report' })); assert.equal(out.types.some((t) => t.key === 'report'), false)
 await assert.rejects(run('env_component_set', { id: 'bare', type: 'report', url: 'https://r' }), (e) => e.code === 'env/unknown-type', 'deleted type is gone')
@@ -370,7 +382,7 @@ assert.match(cmd.text, /- my-dev  改名  \[v1\.1\.0\]/); assert.match(cmd.text,
 assert.match(cmd.text, /- dns  DNS  \[v9\]\n    主机 192\.168\.1\.53 ｜ Web 控制台 https:\/\/192\.168\.1\.53:8443\//); assert.match(cmd.text, /- bare  空环境\n    （尚无内容）/)
 cmd = await envCommand.handler({ rawInput: 'test' })
 assert.equal(cmd.kind, 'success'); assert.match(cmd.text, /^test  测试环境  版本 v1\.0/)
-assert.match(cmd.text, /\[admin\] 管理面\n     地址：https:\/\/admin\.test\.example\.com\n     Web 账号：admin（默认）  密码：••••••••（自定义）\n     后端账号：svc（默认）  密码：••••••••（同管理面 Web 密码）/)
+assert.match(cmd.text, /\[admin\] 管理面\n     地址：https:\/\/admin\.test\.example\.com\n     Web 账号：admin（默认）  密码：••••••••（自定义）\n     后端账号：svc（默认）  密码：未设置/)
 assert.match(cmd.text, /\[bastion\] 堡垒机/); assert.doesNotMatch(cmd.text, /tpw/)
 cmd = await envCommand.handler({ rawInput: 'test --reveal' })
 assert.match(cmd.text, /密码：tpw（自定义）/); assert.match(cmd.text, /密码：bp（自定义）/); assert.doesNotMatch(cmd.text, /••••••••（自定义）/)
@@ -387,5 +399,21 @@ assert.equal(envsTable.get('test'), undefined); assert.equal(creds.get('envmanag
 r = await call('DELETE', '/api/env-manager/envs/test'); assert.equal(r.status, 404); assert.equal(r.body.code, 'env/not-found')
 out = JSON.parse(await run('env_delete', { id: 'bare' })); assert.deepEqual(out, { deleted: 'bare' })
 console.log('✓ DELETE /envs/:id removes record + credentials')
+
+// builtin 主机: deletable once unused (tombstone row), restorable
+for (const id of ['my-dev', 'ghost', 'legacy', 'dns', 'relaxed']) { r = await call('DELETE', `/api/env-manager/envs/${id}`); assert.equal(r.status, 200, id) }
+r = await call('DELETE', '/api/env-manager/types/server'); assert.equal(r.status, 200, JSON.stringify(r.body))
+assert.equal(r.body.result.types.some((t) => t.key === 'server'), false)
+assert.deepEqual(r.body.result.deleted, [{ key: 'server', label: '主机', category: 'server' }])
+assert.equal(typesTable.get('server').deleted, true, 'tombstone row')
+r = await call('POST', '/api/env-manager/envs', { id: 'x', name: 'X', components: [{ type: 'server', host: 'h' }] }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/unknown-type', 'deleted builtin is gone')
+r = await call('POST', '/api/env-manager/envs', { id: 'nohost', name: '无主机' }); assert.equal(r.status, 200); assert.deepEqual(r.body.result.env.components, [], 'new env starts empty when no host type exists'); r = await call('DELETE', '/api/env-manager/envs/nohost'); assert.equal(r.status, 200)
+await assert.rejects(run('env_type_restore', { key: 'db' }), (e) => e.code === 'env/invalid-type')
+r = await call('POST', '/api/env-manager/types/server/restore'); assert.equal(r.status, 200, JSON.stringify(r.body))
+assert.equal(r.body.result.types.find((t) => t.key === 'server').builtin, true); assert.deepEqual(r.body.result.deleted, [])
+assert.equal(typesTable.get('server'), undefined, 'restore removes the tombstone row')
+out = JSON.parse(await run('env_type_restore', { key: 'server' })); assert.deepEqual(out.deleted, [], 'restore is idempotent')
+assert.deepEqual(out.types.map((t) => t.key), ['server', 'admin', 'business', 'tenant', 'console', 'bastion'])
+console.log('✓ builtin 主机 delete (tombstone) / restore')
 
 console.log('\nALL INTEGRATION TESTS PASSED')
