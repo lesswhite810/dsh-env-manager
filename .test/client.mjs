@@ -50,7 +50,7 @@ const TYPES = [
 const SETTINGS = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: true, hasDefaultServerPassword: false }
 const AT = '2026-12-01T08:00:00.000Z'
 const web = (key, type, typeLabel, url, w, b, extra) => ({ key, type, typeLabel, category: 'web', url, web: w, backend: b, ...extra })
-const HOST_OBJ = { key: 'server', name: undefined, host: '1.1.1.1', port: 22, access: 'ssh', accessLabel: 'SSH', service: '应用服务器', summary: '1.1.1.1:22（SSH）', loginCommand: 'ssh root@1.1.1.1' }
+const HOST_OBJ = { key: 'server', name: undefined, host: '1.1.1.1', port: 22, service: '应用服务器', summary: '1.1.1.1:22', loginCommand: 'ssh root@1.1.1.1' }
 const ENV = {
   id: 'dev', name: '开发环境', version: 'v1.1.0', note: 'n', tags: ['dev'], createdAt: AT, updatedAt: AT,
   versionHistory: [{ version: 'v1.0.0', note: '升级', at: AT }],
@@ -65,7 +65,7 @@ const ENV = {
     web('tenant', 'tenant', '租户面', 'https://tenant.dev.example.com/',
       { username: 'admin', usernameSource: 'default', hasPassword: true, passwordSource: 'custom' },
       { username: 'sopuser', usernameSource: 'default', hasPassword: false, passwordSource: 'none' }),
-    { key: 'server', type: 'server', typeLabel: '主机', category: 'server', host: '1.1.1.1', port: 22, access: 'ssh', accessLabel: 'SSH', service: '应用服务器',
+    { key: 'server', type: 'server', typeLabel: '主机', category: 'server', host: '1.1.1.1', port: 22, service: '应用服务器',
       account: { username: 'root', usernameSource: 'default', hasPassword: true, passwordSource: 'custom' },
       links: [{ key: 'business', typeLabel: '业务面', name: undefined }] },
   ],
@@ -73,18 +73,18 @@ const ENV = {
 const SERVER = {
   id: 'dns', name: 'DNS 服务器', version: 'v1.0.0', tags: ['基础设施'], createdAt: AT, updatedAt: AT, versionHistory: [],
   components: [
-    { key: 'server', type: 'server', typeLabel: '主机', category: 'server', host: '192.168.1.53', access: 'ssh', accessLabel: 'SSH', service: 'DNS / DHCP',
+    { key: 'server', type: 'server', typeLabel: '主机', category: 'server', host: '192.168.1.53', service: 'DNS / DHCP',
       account: { username: 'root', usernameSource: 'default', hasPassword: true, passwordSource: 'custom' }, links: [{ key: 'console', typeLabel: 'Web 控制台', name: undefined }] },
-    web('console', 'console', 'Web 控制台', 'http://192.168.1.53:8443/', undefined, undefined, { hostKey: 'server', host: { ...HOST_OBJ, host: '192.168.1.53', port: undefined, service: 'DNS / DHCP', summary: '192.168.1.53（SSH）', loginCommand: 'ssh root@192.168.1.53' } }),
+    web('console', 'console', 'Web 控制台', 'http://192.168.1.53:8443/', undefined, undefined, { hostKey: 'server', host: { ...HOST_OBJ, host: '192.168.1.53', port: undefined, service: 'DNS / DHCP', summary: '192.168.1.53', loginCommand: 'ssh root@192.168.1.53' } }),
   ],
 }
-const RDP = { ...SERVER, id: 'jump', name: '跳板机', version: '', components: [{ key: 'server', type: 'server', typeLabel: '主机', category: 'server', host: '10.0.0.1', port: 3390, access: 'rdp', accessLabel: '远程桌面',
+const RDP = { ...SERVER, id: 'jump', name: '跳板机', version: '', components: [{ key: 'server', type: 'server', typeLabel: '主机', category: 'server', host: '10.0.0.1', port: 3390,
   account: { username: 'administrator', usernameSource: 'custom', hasPassword: false, passwordSource: 'none' } }] }
 const MIXED = {
   id: 'prod', name: '生产环境', version: 'v2', tags: [], createdAt: AT, updatedAt: AT, versionHistory: [],
   components: [
     web('admin', 'admin', '管理面', undefined, { username: 'admin', usernameSource: 'default', hasPassword: false, passwordSource: 'none' }, { username: 'sopuser', usernameSource: 'default', hasPassword: false, passwordSource: 'none' }),
-    { key: 'server', type: 'server', typeLabel: '主机', category: 'server', host: '10.0.0.9', access: 'ssh', accessLabel: 'SSH', account: { username: 'root', usernameSource: 'default', hasPassword: false, passwordSource: 'none' } },
+    { key: 'server', type: 'server', typeLabel: '主机', category: 'server', host: '10.0.0.9', account: { username: 'root', usernameSource: 'default', hasPassword: false, passwordSource: 'none' } },
   ],
 }
 const ACCOUNTS = {
@@ -215,7 +215,7 @@ assert.match(card, /dem-src" title="密码来源：默认">默认</)
 assert.equal((card.match(/<a /g) || []).length, 3, 'three urls')
 assert.equal((card.match(/class="dem-host-chip"/g) || []).length, 1, 'business component shows its host chip')
 assert.equal((card.match(/复制登录命令：ssh root@1\.1\.1\.1"/g) || []).length, 4, 'host chip + host row offer the ssh command (title + aria-label each; default port 22 omitted)')
-assert.match(cardText, /主机 1\.1\.1\.1:22（SSH）/)
+assert.match(cardText, /主机 1\.1\.1\.1:22/)
 assert.match(cardText, /运行 业务面/, 'host row lists the components running on it')
 assert.equal((card.match(/<button/g) || []).length, 3 * 3 + 1 + 2 + 3, 'per url: inapp/external/copy; host chip copy; host row: login command + address; plus detail/edit/delete')
 assert.doesNotMatch(card, /adminpw/)
@@ -228,19 +228,19 @@ const scardText = text(scard)
 assert.equal((scard.match(/class="dem-comp-row"/g) || []).length, 2, 'host + Web 控制台')
 assert.match(scard, /192\.168\.1\.53/)
 assert.match(scard, /DNS \/ DHCP/)
-assert.match(scardText, /登录方式 SSH/)
+assert.doesNotMatch(scardText, /登录方式/)
 assert.match(scardText, /系统账号 root/)
 assert.match(scard, /复制登录命令：ssh root@192\.168\.1\.53/)
 assert.match(scard, /复制主机地址/)
 assert.match(scard, /192\.168\.1\.53:8443/, 'Web 控制台 address is a web url')
-assert.match(scard, /title="所在主机：192\.168\.1\.53（SSH）/)
+assert.match(scard, /title="所在主机：192\.168\.1\.53/)
 assert.match(scardText, /运行 Web 控制台/)
 assert.doesNotMatch(scard, /未配置地址|在应用内打开控制台/)
 assert.equal((scard.match(/<button/g) || []).length, 2 + 4 + 3, 'host: cmd + address; console url: inapp/external/copy + host chip; plus detail/edit/delete')
 // rdp host without any web ui
 const rcard = renderToString(h(EnvCard, { env: RDP, types: TYPES, onOpen() {}, onOpenInApp() {}, onOpenDetail() {}, onEdit() {}, onDeleted() {} }))
 assert.match(rcard, /10\.0\.0\.1:3390/)
-assert.match(rcard, /复制登录命令：mstsc \/v:10\.0\.0\.1:3390/)
+assert.match(rcard, /复制登录命令：ssh administrator@10\.0\.0\.1 -p 3390/)
 assert.doesNotMatch(rcard, /控制台|jump\.example\.com|在应用内/)
 assert.match(rcard, /无密码/)
 assert.equal((rcard.match(/<button/g) || []).length, 2 + 3)
@@ -262,7 +262,7 @@ assert.match(detail, /dem-comp-key">tenant/)
 assert.match(detail, /dem-comp-key">server/)
 assert.equal((detail.match(/<\/svg>打开<\/button>/g) || []).length, 3, 'one primary 打开 button per web component')
 assert.match(detail, /所在主机/)
-assert.match(detail, /1\.1\.1\.1:22（SSH）/)
+assert.match(detail, /1\.1\.1\.1:22/)
 assert.match(detail, /复制登录命令：ssh root@1\.1\.1\.1/)
 assert.match(detail, /运行内容/)
 assert.match(detail, /返回环境列表/)
@@ -279,7 +279,7 @@ assert.match(sdetail, /所在主机/)
 assert.match(sdetail, /运行内容/)
 const rdetail = renderToString(h(EnvDetail, { env: RDP, types: TYPES, onBack() {}, onEdit() {}, onDeleted() {}, onOpen() {}, onOpenInApp() {} }))
 assert.doesNotMatch(rdetail, /Web 控制台/)
-assert.match(rdetail, /<code>mstsc \/v:10\.0\.0\.1:3390<\/code>/)
+assert.match(rdetail, /<code>ssh administrator@10\.0\.0\.1 -p 3390<\/code>/)
 assert.match(rdetail, /未设置/)
 const emptyDetail = renderToString(h(EnvDetail, { env: { ...SERVER, components: [] }, types: TYPES, onBack() {}, onEdit() {}, onDeleted() {}, onOpen() {}, onOpenInApp() {} }))
 assert.match(emptyDetail, /尚无内容/)
@@ -294,8 +294,8 @@ assert.match(newFormHtml, /dem-add/)
 assert.match(newFormHtml, /添加内容/)
 assert.doesNotMatch(newFormHtml, /可任意组合|没有必填项/, 'redundant hint removed from the section header')
 const labels = (html) => [...html.matchAll(/dem-field-label">([^<]*)/g)].map((m) => m[1]).filter((s) => s !== '*')
-assert.deepEqual(labels(newFormHtml), ['环境标识', '环境名称', '当前版本', '标签', '备注', '主机地址', '端口', '登录方式', '服务说明', '系统账号', '密码'])
-assert.equal((newFormHtml.match(/<option/g) || []).length, 5 + 3 + 5, 'type select (5 builtins) + access select (3) + add-type select (5)')
+assert.deepEqual(labels(newFormHtml), ['环境标识', '环境名称', '当前版本', '标签', '备注', '主机地址', '端口', '服务说明', '系统账号', '密码'])
+assert.equal((newFormHtml.match(/<option/g) || []).length, 5 + 5, 'type select (5 builtins) + add-type select (5)')
 assert.equal((newFormHtml.match(/required=""/g) || []).length, 3, 'id, name, host')
 assert.doesNotMatch(newFormHtml, /管理面地址|业务面地址|Web 控制台地址/)
 assert.match(newFormHtml, /value="server" selected=""/)
@@ -308,7 +308,7 @@ assert.match(editHtml, /disabled=""/)
 assert.equal((editHtml.match(/class="dem-comp-editor"/g) || []).length, 4)
 const editorsOf = (html) => html.split('class="dem-comp-editor"').slice(1)
 assert.deepEqual(labels(editorsOf(editHtml)[1]), ['地址', '所在主机', 'Web 账号', 'Web 密码', '后端账号', '后端密码'])
-assert.deepEqual(labels(editorsOf(editHtml)[3]), ['主机地址', '端口', '登录方式', '服务说明', '系统账号', '密码'])
+assert.deepEqual(labels(editorsOf(editHtml)[3]), ['主机地址', '端口', '服务说明', '系统账号', '密码'])
 assert.match(editHtml, /清除自设密码/); assert.doesNotMatch(editHtml, /同管理面/)
 assert.match(editHtml, /清除自设密码，恢复默认/, 'host with a saved password offers reset-to-default')
 assert.match(editHtml, /value="devuser"/)
@@ -342,11 +342,10 @@ const relaxedTypes = TYPES.map((t) => (t.key === 'tenant' ? { ...t, required: {}
 const relaxedHtml = renderToString(h(EnvForm, { initial: ENV, settings: SETTINGS, types: relaxedTypes, onSaved: noop, onCancel() {} }))
 assert.equal((editorsOf(relaxedHtml)[2].match(/required=""/g) || []).length, 0, 'tenant editor has no required field once the type no longer requires any')
 const hostEdit = renderToString(h(EnvForm, { initial: RDP, settings: SETTINGS, types: TYPES, onSaved: noop, onCancel() {} }))
-assert.deepEqual(labels(hostEdit), ['环境标识', '环境名称', '当前版本', '版本变更说明', '标签', '备注', '主机地址', '端口', '登录方式', '服务说明', '系统账号', '密码'])
+assert.deepEqual(labels(hostEdit), ['环境标识', '环境名称', '当前版本', '版本变更说明', '标签', '备注', '主机地址', '端口', '服务说明', '系统账号', '密码'])
 assert.match(hostEdit, /value="10.0.0.1"/)
 assert.match(hostEdit, /value="3390"/)
 assert.match(hostEdit, /value="administrator"/)
-assert.match(hostEdit, /value="rdp" selected=""/)
 const customSettings = renderToString(h(EnvForm, { initial: ENV, settings: { ...SETTINGS, webUsername: 'ops', backendUsername: 'svc', serverUsername: 'adminuser' }, types: TYPES, onSaved: noop, onCancel() {} }))
 assert.match(customSettings, /placeholder="ops"/)
 assert.match(customSettings, /placeholder="svc"/)
@@ -364,7 +363,7 @@ assert.equal(created.id, 'dns2')
 assert.equal(created.name, '备份主机')
 assert.deepEqual(created.tags, ['基础设施', '机房A'])
 assert.equal(created.components.length, 1)
-assert.deepEqual(created.components[0], { type: 'server', host: 'backup.internal:2222', access: 'ssh', service: '备份 / rsync', serverPassword: 'Bk-pw-1' })
+assert.deepEqual(created.components[0], { type: 'server', host: 'backup.internal:2222', service: '备份 / rsync', serverPassword: 'Bk-pw-1' })
 assert.equal(created.changeNote, undefined)
 assert.equal(created.note, undefined)
 // new env: host + business app on that host (bare ip:port → http://, link by submission order #1)
@@ -373,7 +372,7 @@ Object.assign(form2, { id: 'app', name: '应用环境' })
 Object.assign(form2.components[0], { host: '1.1.1.1', port: '22', serverPassword: 'pw' })
 form2.components.push(Object.assign(newItem('business'), { url: '1.1.1.1:31943', hostKey: '#1', webPassword: 'bizpw' }))
 const created2 = buildInput(form2, TYPES, true)
-assert.deepEqual(created2.components[0], { type: 'server', host: '1.1.1.1', port: 22, access: 'ssh', serverPassword: 'pw' })
+assert.deepEqual(created2.components[0], { type: 'server', host: '1.1.1.1', port: 22, serverPassword: 'pw' })
 assert.deepEqual(created2.components[1], { type: 'business', url: 'http://1.1.1.1:31943', hostKey: '#1', webPassword: 'bizpw' })
 form2.components[1].scheme = 'https'
 form2.components[1].hostKey = ''
@@ -387,7 +386,7 @@ const edited = buildInput(editForm, TYPES, false)
 assert.deepEqual(edited.components.map((c) => c.key), ['admin', 'business', 'tenant', 'server'])
 assert.deepEqual(edited.components[0], { key: 'admin', type: 'admin', name: '', url: 'https://admin.dev.example.com/', hostKey: '', webUsername: '', backendUsername: '' })
 assert.deepEqual(edited.components[1], { key: 'business', type: 'business', name: '', url: 'http://1.1.1.1:31943/', hostKey: 'server', webUsername: 'devuser', backendUsername: '' })
-assert.deepEqual(edited.components[3], { key: 'server', type: 'server', name: '', host: '1.1.1.1', port: 22, access: 'ssh', service: '应用服务器', serverUsername: '' })
+assert.deepEqual(edited.components[3], { key: 'server', type: 'server', name: '', host: '1.1.1.1', port: 22, service: '应用服务器', serverUsername: '' })
 assert.equal(edited.changeNote, '')
 editForm.components[0].clearWeb = true
 editForm.components[1].webPassword = 'newpw'
@@ -398,7 +397,7 @@ assert.equal(edited2.components[1].webPassword, 'newpw')
 assert.equal(edited2.components[1].hostKey, '', 'clearing the link on edit sends an empty string')
 assert.equal('webPassword' in edited2.components[2], false)
 const rdpForm = formFromEnv(RDP, TYPES)
-assert.deepEqual(buildInput(rdpForm, TYPES, false).components[0], { key: 'server', type: 'server', name: '', host: '10.0.0.1', port: 3390, access: 'rdp', service: '', serverUsername: 'administrator' })
+assert.deepEqual(buildInput(rdpForm, TYPES, false).components[0], { key: 'server', type: 'server', name: '', host: '10.0.0.1', port: 3390, service: '', serverUsername: 'administrator' })
 rdpForm.components[0].port = ''
 assert.equal(buildInput(rdpForm, TYPES, false).components[0].port, '', 'clearing port on edit sends empty string')
 const dnsForm = formFromEnv(SERVER, TYPES)
@@ -422,13 +421,11 @@ assert.equal(item.scheme, 'http')
 
 // ---- serverLoginCommand (component-level)
 assert.equal(serverLoginCommand(SERVER.components[0]), 'ssh root@192.168.1.53')
-assert.equal(serverLoginCommand({ host: 'h', port: 2222, access: 'ssh', account: { username: 'ops' } }), 'ssh ops@h -p 2222')
-assert.equal(serverLoginCommand({ host: 'h', port: 22, access: 'ssh' }), 'ssh root@h')
-assert.equal(serverLoginCommand(RDP.components[0]), 'mstsc /v:10.0.0.1:3390')
-assert.equal(serverLoginCommand({ host: 'h', port: 3389, access: 'rdp' }), 'mstsc /v:h')
-assert.equal(serverLoginCommand({ host: 'h', access: 'web', consoleUrl: 'https://c.example.com' }), 'ssh root@h', 'legacy web access degrades to ssh')
-assert.equal(serverLoginCommand({ host: 'h', access: 'other' }), '')
-assert.equal(serverLoginCommand({ host: '[fe80::1]', port: 2222, access: 'ssh', account: { username: 'ops' } }), 'ssh ops@fe80::1 -p 2222')
+assert.equal(serverLoginCommand({ host: 'h', port: 2222, account: { username: 'ops' } }), 'ssh ops@h -p 2222')
+assert.equal(serverLoginCommand({ host: 'h', port: 22 }), 'ssh root@h')
+assert.equal(serverLoginCommand(RDP.components[0]), 'ssh administrator@10.0.0.1 -p 3390')
+assert.equal(serverLoginCommand({ host: 'h', consoleUrl: 'https://c.example.com' }), 'ssh root@h', 'legacy web access degrades to ssh')
+assert.equal(serverLoginCommand({ host: '[fe80::1]', port: 2222, account: { username: 'ops' } }), 'ssh ops@fe80::1 -p 2222')
 assert.equal(serverLoginCommand({}), '')
 
 // ---- search / stats

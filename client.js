@@ -5,7 +5,7 @@
  * 数据模型：一个环境 = 基本信息（名称 / 版本 / 标签 / 备注 / 版本历史）+ 若干「环境内容」组件，
  *   组件类型来自可扩展的类型表（内置：管理面 admin、业务面 business、租户面 tenant、Web 控制台 console、主机 server）。
  *   web 类组件：地址（IP:端口 / 域名自动补 http://）+ Web 登录账号 + 后端账号，可关联同环境的主机；
- *   server 类组件：主机地址 / 端口 / 登录方式（SSH / 远程桌面 / 其他）+ 系统账号，提供登录命令。
+ *   server 类组件：主机地址 / 端口 / 服务说明 + 系统账号，提供 SSH 登录命令。
  *   内置类型只有「主机」（可删除、可恢复）；Web 应用 / 系统类型（管理面、业务面、租户面…）由用户在「类型管理」中按需添加。
  *   新建环境默认带一个「主机」内容（主机类型不存在时为空），可改为其他类型或继续添加；每个类型的必填项在「类型管理」中配置。
  * 账号规则：Web 账号默认 admin、后端账号默认 sopuser、主机系统账号默认 root（可在「默认账号」中修改）；
@@ -35,22 +35,21 @@ window.__ModuleLoader__.load({
     const DEFAULT_REQUIRED = { web: { url: true, webPassword: true }, server: { host: true } };
     const TYPE_FIELDS = {
       web: ['url', 'webUsername', 'webPassword', 'backendUsername', 'backendPassword'],
-      server: ['host', 'port', 'access', 'service', 'serverUsername', 'serverPassword'],
+      server: ['host', 'port', 'service', 'serverUsername', 'serverPassword'],
     };
-    const FIELD_LABELS = { url: '地址', webUsername: 'Web 账号', webPassword: 'Web 密码', backendUsername: '后端账号', backendPassword: '后端密码', host: '主机地址', port: '端口', access: '登录方式', service: '服务说明', serverUsername: '系统账号', serverPassword: '密码' };
+    const FIELD_LABELS = { url: '地址', webUsername: 'Web 账号', webPassword: 'Web 密码', backendUsername: '后端账号', backendPassword: '后端密码', host: '主机地址', port: '端口', service: '服务说明', serverUsername: '系统账号', serverPassword: '密码' };
     const CATEGORY_LABELS = { web: 'Web 应用 / 系统', server: '主机' };
     const DEFAULT_COMPONENT_TYPE = 'server';
-    const SERVER_ACCESS_LABELS = { ssh: 'SSH', rdp: '远程桌面', other: '其他' };
     const DOT_CLASS = { business: 'dem-dot-business', admin: 'dem-dot-admin', tenant: 'dem-dot-tenant', console: 'dem-dot-console', server: 'dem-dot-server' };
     const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
 
     const typeDef = (types, key) => (types || BUILTIN_TYPES).find((t) => t.key === key) || null;
-    const categoryOf = (types, c) => (typeDef(types, c && c.type) || {}).category || ((c && (c.host !== undefined || c.port !== undefined || c.access !== undefined)) ? 'server' : 'web');
+    const categoryOf = (types, c) => (typeDef(types, c && c.type) || {}).category || ((c && (c.host !== undefined || c.port !== undefined)) ? 'server' : 'web');
     const typeLabel = (types, c) => (typeDef(types, c && c.type) || {}).label || (c && c.type) || '';
     const dotClass = (types, c) => DOT_CLASS[c && c.type] || (categoryOf(types, c) === 'server' ? 'dem-dot-server' : 'dem-dot-business');
     const defaultType = (types) => { const list = types && types.length ? types : BUILTIN_TYPES; const t = list.find((x) => x.key === DEFAULT_COMPONENT_TYPE) || list[0]; return t ? t.key : ''; };
 
-    /** 主机登录命令（与 Host 端 serverLoginCommand 一致）：SSH → ssh user@host -p port；远程桌面 → mstsc */
+    /** 主机登录命令（与 Host 端 serverLoginCommand 一致）：ssh user@host -p port */
     function serverLoginCommand(c) {
       const s = c || {};
       let host = String(s.host || '').replace(/^\[|\]$/g, '');
@@ -58,8 +57,6 @@ window.__ModuleLoader__.load({
       const inline = !port && /^([^:]+):(\d+)$/.exec(host);
       if (inline) { host = inline[1]; port = Number(inline[2]); }
       if (!host) return '';
-      if (s.access === 'rdp') return 'mstsc /v:' + host + (port && port !== 3389 ? ':' + port : '');
-      if (s.access === 'other') return '';
       const user = (s.account && s.account.username) || DEFAULT_SETTINGS.serverUsername;
       return 'ssh ' + user + '@' + host + (port && port !== 22 ? ' -p ' + port : '');
     }
@@ -80,7 +77,7 @@ window.__ModuleLoader__.load({
     }
     const schemeOf = (url) => (/^https:\/\//i.test(url || '') ? 'https' : 'http');
     const stripScheme = (url) => String(url || '').replace(SCHEME_RE, '');
-    const hostSummary = (c) => hostText(c) + '（' + (c.accessLabel || SERVER_ACCESS_LABELS[c.access] || 'SSH') + '）';
+    const hostSummary = (c) => hostText(c);
 
     // ---------------------------------------------------------------------------
     // 样式：所有颜色都映射到 DSH 主题 token（带回退值），明/暗主题自动切换。
@@ -646,7 +643,6 @@ ${under('.dem-checks .dem-check')}{margin:0}
           cmd ? h(CopyButton, { text: cmd, title: '复制登录命令：' + cmd }) : null,
           host ? h(CopyButton, { text: host, title: '复制主机地址' }) : null)));
       rows.push(h('div', { key: 'accts', className: 'dem-accts' },
-        h('span', { className: 'dem-acct' }, '登录方式 ', h('b', null, c.accessLabel || SERVER_ACCESS_LABELS[c.access] || '—')),
         c.service ? h('span', { className: 'dem-acct' }, '服务 ', h('b', { style: { fontFamily: 'inherit' } }, c.service)) : null,
         h(AccountSummary, { data: c.account, kind: 'server' }),
         (c.links || []).length ? h('span', { className: 'dem-acct' }, '运行 ', c.links.map((l) => h('span', { key: l.key, className: 'dem-badge dem-badge-tag', title: l.key }, l.typeLabel + (l.name ? '「' + l.name + '」' : '')))) : null));
@@ -725,7 +721,6 @@ ${under('.dem-checks .dem-check')}{margin:0}
         h('div', { className: 'dem-account-grid' },
           h('div', { className: 'dem-account' },
             row('主机', h('span', { className: 'dem-host' }, host), h(CopyButton, { text: host, title: '复制主机地址' })),
-            row('登录方式', c.accessLabel || SERVER_ACCESS_LABELS[c.access] || '—'),
             row('服务', c.service || '')),
           h(AccountBlock, { key: 'server', title: '系统账号', kind: 'server', plane: c.key, data: c.account, ...accountProps })),
         cmd ? h('div', { className: 'dem-comp-url-row', style: { marginTop: 12 } },
@@ -775,8 +770,8 @@ ${under('.dem-checks .dem-check')}{margin:0}
     // 表单
     // ---------------------------------------------------------------------------
     const WEB_FIELDS = ['url', 'webUsername', 'webPassword', 'backendUsername', 'backendPassword', 'hostKey'];
-    const SERVER_FIELDS = ['host', 'port', 'access', 'service', 'serverUsername', 'serverPassword'];
-    const EMPTY_ITEM = { key: '', type: DEFAULT_COMPONENT_TYPE, name: '', url: '', scheme: 'http', hostKey: '', webUsername: '', webPassword: '', backendUsername: '', backendPassword: '', host: '', port: '', access: 'ssh', service: '', serverUsername: '', serverPassword: '', clearWeb: false, clearBackend: false, clearServer: false, hasWeb: false, hasBackend: false, hasServer: false };
+    const SERVER_FIELDS = ['host', 'port', 'service', 'serverUsername', 'serverPassword'];
+    const EMPTY_ITEM = { key: '', type: DEFAULT_COMPONENT_TYPE, name: '', url: '', scheme: 'http', hostKey: '', webUsername: '', webPassword: '', backendUsername: '', backendPassword: '', host: '', port: '', service: '', serverUsername: '', serverPassword: '', clearWeb: false, clearBackend: false, clearServer: false, hasWeb: false, hasBackend: false, hasServer: false };
     const EMPTY_FORM = { id: '', name: '', version: '', changeNote: '', tags: '', note: '', components: [] };
     /** 新建一个内容编辑项（key 为临时值，提交时省略 → 由 Host 自动编号） */
     let itemSeq = 0;
@@ -790,7 +785,6 @@ ${under('.dem-checks .dem-check')}{margin:0}
       if (server) {
         item.host = c.host || '';
         item.port = c.port === undefined || c.port === null ? '' : String(c.port);
-        item.access = c.access || 'ssh';
         item.service = c.service || '';
         item.serverUsername = c.account && c.account.usernameSource === 'custom' ? c.account.username || '' : '';
         item.hasServer = !!(c.account && c.account.passwordSource === 'custom');
@@ -829,7 +823,6 @@ ${under('.dem-checks .dem-check')}{margin:0}
           c.host = (item.host || '').trim();
           const port = (item.port || '').trim();
           c.port = port ? Number(port) : isNew ? undefined : '';
-          c.access = item.access || undefined;
           c.service = opt((item.service || '').trim());
           c.serverUsername = opt((item.serverUsername || '').trim());
           if (item.serverPassword) c.serverPassword = item.serverPassword;
@@ -865,7 +858,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
       const rows = [];
       const k = (suffix) => item.key + '-' + suffix;
       if (!server) {
-        rows.push(h(Field, { key: k('url'), label: '地址', required: need(req.url), hint: req.url ? 'IP:端口 / 域名自动按所选协议打开；SSH / 远程桌面请用「主机」' : '可选' },
+        rows.push(h(Field, { key: k('url'), label: '地址', required: need(req.url), hint: req.url ? 'IP:端口 / 域名自动按所选协议打开；SSH 连接请用「主机」' : '可选' },
           h('div', { className: 'dem-url-field' },
             h('select', { className: 'dem-input dem-scheme', value: item.scheme || 'http', onChange: setItem('scheme'), 'aria-label': '协议' },
               h('option', { value: 'http' }, 'http://'),
@@ -888,11 +881,8 @@ ${under('.dem-checks .dem-check')}{margin:0}
       } else {
         rows.push(h(Field, { key: k('host'), label: '主机地址', required: true, hint: 'IP 或域名，可带端口' },
           h('input', { className: 'dem-input', value: item.host, onChange: setItem('host'), placeholder: '192.168.1.53 / dns.internal.example.com', required: true, spellCheck: false })));
-        rows.push(h(Field, { key: k('port'), label: '端口', required: need(req.port), hint: req.port ? undefined : 'SSH 22 / 远程桌面 3389 可省略' },
+        rows.push(h(Field, { key: k('port'), label: '端口', required: need(req.port), hint: req.port ? undefined : 'SSH 默认 22，可省略' },
           h('input', { className: 'dem-input', value: item.port, onChange: setItem('port', (v) => v.replace(/[^\d]/g, '')), placeholder: '例如 22', inputMode: 'numeric', required: need(req.port) })));
-        rows.push(h(Field, { key: k('access'), label: '登录方式', required: need(req.access), hint: '决定「登录命令」的格式' },
-          h('select', { className: 'dem-input', value: item.access, onChange: setItem('access'), required: need(req.access) },
-            Object.entries(SERVER_ACCESS_LABELS).map(([value, label]) => h('option', { key: value, value }, label)))));
         rows.push(h(Field, { key: k('service'), label: '服务说明', required: need(req.service) },
           h('input', { className: 'dem-input', value: item.service, onChange: setItem('service'), placeholder: '例如 DNS / DHCP', required: need(req.service) })));
         rows.push(h(Field, { key: k('user'), label: '系统账号', hint: '默认 ' + settings.serverUsername },
@@ -928,7 +918,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
         const patch = { type };
         // 跨类别切换时清空另一类别的字段（Host 端也会这样做）；同类别切换（如管理面 → 业务面）保留已填内容
         if (server !== categoryOf(types, form.components[index])) {
-          for (const f of server ? WEB_FIELDS : SERVER_FIELDS) patch[f] = f === 'access' ? 'ssh' : '';
+          for (const f of server ? WEB_FIELDS : SERVER_FIELDS) patch[f] = '';
           if (!server) patch.scheme = 'http';
           patch.clearWeb = false; patch.clearBackend = false; patch.clearServer = false;
         }
@@ -1065,7 +1055,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
       const parts = [env.id, env.name, env.version, env.note].concat(env.tags || []);
       for (const c of env.components || []) {
         parts.push(c.name, c.typeLabel, c.url, c.hostKey,
-          c.category === 'server' ? [c.host, c.port, c.service, c.accessLabel] : [c.host && c.host.summary, c.host && c.host.service],
+          c.category === 'server' ? [c.host, c.port, c.service] : [c.host && c.host.summary, c.host && c.host.service],
           c.web && c.web.username, c.backend && c.backend.username, c.account && c.account.username);
       }
       const haystack = parts.filter(Boolean).join('\n').toLowerCase();
@@ -1317,7 +1307,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
     // ---------------------------------------------------------------------------
     return {
       inject: ['slots', 'layout'],
-      __internals: { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, AccountSummary, Stats, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES, SERVER_ACCESS_LABELS },
+      __internals: { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, AccountSummary, Stats, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES },
       apply(ctx) {
         const effect = (label, fn) => ctx.effect(() => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {}; }, label);
         effect('env-manager: 样式', () => {

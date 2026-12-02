@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   slugifyId, compact, normalizeHost, normalizeWebUrl, computeComponents, migrateEnv, upgradeComponents, computeNextEnv, normalizeSecrets, computeNextSecrets,
   resolveAccounts, serverLoginCommand, viewOf, accountsOf, resolveTypes, normalizeRequired, assertRequiredPasswords, planTypeUpgrade, deletedBuiltinTypes,
-  envSchema, settingsSchema, typeSchema, EnvError, envDomain, API_PREFIX, DEFAULT_SETTINGS, DEFAULT_REQUIRED, BUILTIN_TYPES, FORMER_BUILTIN_TYPES, DEFAULT_COMPONENT, SERVER_ACCESS_LABELS,
+  envSchema, settingsSchema, typeSchema, EnvError, envDomain, API_PREFIX, DEFAULT_SETTINGS, DEFAULT_REQUIRED, BUILTIN_TYPES, FORMER_BUILTIN_TYPES, DEFAULT_COMPONENT,
 } from '../index.js'
 
 const NOW = '2026-12-01T07:00:00.000Z'
@@ -114,7 +114,7 @@ console.log('✓ normalizeHost')
 // computeComponents — create (auto keys); web types need a url (builtin required flags), passwords checked later
 const created = computeComponents([], [{ type: 'server', host: '192.168.1.53', service: 'DNS / DHCP' }, { type: 'admin', url: 'https://a.example.com' }, { type: 'business', url: 'https://b.example.com' }, { type: 'business', url: 'https://b2.example.com' }], TYPES)
 assert.deepEqual(created.components.map((c) => c.key), ['server', 'admin', 'business', 'business-2'])
-assert.deepEqual(created.components[0], { key: 'server', type: 'server', host: '192.168.1.53', access: 'ssh', service: 'DNS / DHCP' })
+assert.deepEqual(created.components[0], { key: 'server', type: 'server', host: '192.168.1.53', service: 'DNS / DHCP' })
 assert.equal(created.components[1].url, 'https://a.example.com')
 assert.equal(created.components[2].url, 'https://b.example.com')
 assert.deepEqual(created.keyMap, {})
@@ -125,9 +125,9 @@ const avoid = computeComponents([{ key: 'server', type: 'server', host: 'h' }], 
 assert.deepEqual(avoid.inputKeys, ['server-2', 'server'])
 assert.deepEqual(avoid.keyMap, { server: 'server' })
 // update keeps omitted, '' clears
-const prevServer = [{ key: 'server', type: 'server', host: 'h', port: 22, service: 's', access: 'rdp' }]
+const prevServer = [{ key: 'server', type: 'server', host: 'h', port: 22, service: 's' }]
 const upd = computeComponents(prevServer, [{ key: 'server', service: '' }])
-assert.deepEqual(upd.components, [{ key: 'server', type: 'server', host: 'h', port: 22, access: 'rdp' }])
+assert.deepEqual(upd.components, [{ key: 'server', type: 'server', host: 'h', port: 22 }])
 assert.deepEqual(upd.keyMap, { server: 'server' })
 // type change within a category keeps fields and renumbers an auto key
 const sameCat = computeComponents([{ key: 'admin', type: 'admin', url: 'https://a', webUsername: 'root' }], [{ key: 'admin', type: 'business' }], TYPES)
@@ -148,12 +148,10 @@ assert.throws(() => computeComponents([], [{ type: 'tenant' }], TYPES), (e) => c
 assert.throws(() => computeComponents([], [{ type: 'admin', url: '' }], TYPES), code('env/missing-field'), 'clearing the url of a web type is refused')
 assert.throws(() => computeComponents([], [{ type: 'admin', url: 'javascript:alert(1)' }], TYPES), code('env/invalid-url'))
 assert.throws(() => computeComponents([], [{ type: 'admin', url: 'ssh://h' }], TYPES), (e) => code('env/invalid-url')(e) && /主机/.test(e.message), 'non-web schemes are rejected with a hint to use 主机')
-assert.throws(() => computeComponents([], [{ type: 'server', host: 'h', access: 'telnet' }]), code('env/invalid-access'))
-// 主机（没有 Web 界面的机器，如 DNS）：只记 IP / 端口 / 登录方式，没有控制台地址字段
+// 主机（没有 Web 界面的机器，如 DNS）：只记 IP / 端口
 const noWeb = computeComponents([], [{ type: 'server', host: 'dns.internal', service: 'DNS' }]).components[0]
-assert.deepEqual({ host: noWeb.host, access: noWeb.access, consoleUrl: noWeb.consoleUrl }, { host: 'dns.internal', access: 'ssh', consoleUrl: undefined })
-assert.throws(() => computeComponents([], [{ type: 'server', host: 'h', access: 'web' }]), code('env/invalid-access'))
-assert.deepEqual(computeComponents([], [{ type: 'server', host: '1.1.1.1:22', service: 'SSH 后端' }]).components[0], { key: 'server', type: 'server', host: '1.1.1.1', port: 22, access: 'ssh', service: 'SSH 后端' })
+assert.deepEqual({ host: noWeb.host, consoleUrl: noWeb.consoleUrl }, { host: 'dns.internal', consoleUrl: undefined })
+assert.deepEqual(computeComponents([], [{ type: 'server', host: '1.1.1.1:22', service: 'SSH 后端' }]).components[0], { key: 'server', type: 'server', host: '1.1.1.1', port: 22, service: 'SSH 后端' })
 // Web 地址：IP:端口 / 域名 / 域名/路径 自动补全 http://；完整 http(s) 地址原样保留
 const webUrl = (url) => computeComponents([], [{ type: 'business', url }], TYPES).components[0].url
 assert.equal(webUrl('1.1.1.1:31943'), 'http://1.1.1.1:31943')
@@ -163,7 +161,7 @@ assert.equal(webUrl('[::1]:8080'), 'http://[::1]:8080')
 assert.equal(webUrl('https://1.1.1.1:31943/x'), 'https://1.1.1.1:31943/x')
 assert.equal(normalizeWebUrl('  '), '')
 // 主机关联：web 内容用 hostKey 指向同环境的主机内容；#n 引用同批次提交的第 n 项
-const linked = computeComponents([{ key: 'server', type: 'server', host: '1.1.1.1', port: 22, access: 'ssh' }], [{ key: 'server' }, { key: 'business', type: 'business', url: '1.1.1.1:31943', hostKey: 'server' }], TYPES)
+const linked = computeComponents([{ key: 'server', type: 'server', host: '1.1.1.1', port: 22 }], [{ key: 'server' }, { key: 'business', type: 'business', url: '1.1.1.1:31943', hostKey: 'server' }], TYPES)
 assert.equal(linked.components[1].hostKey, 'server')
 assert.equal(linked.components[1].url, 'http://1.1.1.1:31943')
 // 整表提交时引用一个不在提交列表里的主机 = 显式无效关联
@@ -190,7 +188,7 @@ assert.deepEqual(fresh.inputKeys, ['tenant'])
 const strictTypes = resolveTypes([], [{ key: 'bastion', label: '堡垒机', category: 'server', required: { port: true, service: true } }])
 assert.throws(() => computeComponents([], [{ type: 'bastion', host: 'b' }], strictTypes), code('env/missing-field'), 'configured port requirement')
 assert.throws(() => computeComponents([], [{ type: 'bastion', host: 'b', port: 2222 }], strictTypes), (e) => code('env/missing-field')(e) && /服务说明/.test(e.message))
-assert.deepEqual(computeComponents([], [{ type: 'bastion', host: 'b', port: 2222, service: '跳板' }], strictTypes).components, [{ key: 'bastion', type: 'bastion', host: 'b', port: 2222, access: 'ssh', service: '跳板' }])
+assert.deepEqual(computeComponents([], [{ type: 'bastion', host: 'b', port: 2222, service: '跳板' }], strictTypes).components, [{ key: 'bastion', type: 'bastion', host: 'b', port: 2222, service: '跳板' }])
 // relaxed builtin: url no longer required when the stored type says so
 const relaxed = resolveTypes([], [{ key: 'tenant', label: '租户面', required: { url: false, webPassword: true } }])
 assert.deepEqual(computeComponents([], [{ type: 'tenant' }], relaxed).components, [{ key: 'tenant', type: 'tenant' }])
@@ -215,20 +213,20 @@ assert.deepEqual(v2.components, [
   { key: 'tenant', type: 'tenant', url: 'https://t', webUsername: 'devuser' },
 ])
 assert.equal(v2.createdAt, NOW)
-const v3server = migrateEnv({ id: 'dns', name: 'DNS', kind: 'server', host: '192.168.1.53', port: 53, access: 'ssh', service: 'DNS', serverUsername: 'ops' })
-assert.deepEqual(v3server.components, [{ key: 'server', type: 'server', host: '192.168.1.53', port: 53, access: 'ssh', service: 'DNS', serverUsername: 'ops' }])
+const v3server = migrateEnv({ id: 'dns', name: 'DNS', kind: 'server', host: '192.168.1.53', port: 53, service: 'DNS', serverUsername: 'ops' })
+assert.deepEqual(v3server.components, [{ key: 'server', type: 'server', host: '192.168.1.53', port: 53, service: 'DNS', serverUsername: 'ops' }])
 const v3web = migrateEnv({ id: 'x', name: 'X', businessUrl: 'https://b', adminUrl: 'https://a' })
 assert.deepEqual(v3web.components.map((c) => c.key), ['business', 'admin'], 'no tenant component without tenantUrl')
 const v4 = migrateEnv({ id: 'y', name: 'Y', components: [{ key: 'admin', type: 'admin', url: 'https://a' }] })
 assert.deepEqual(v4.components, [{ key: 'admin', type: 'admin', url: 'https://a' }])
-// ≤1.3 的主机带 Web 控制台地址：拆成独立的「Web 控制台」内容并关联到该主机；登录方式 web → ssh
-const v3console = migrateEnv({ id: 'jump', name: 'J', kind: 'server', host: '10.0.0.1', port: 3390, access: 'web', consoleUrl: 'https://jump.example.com/', service: '跳板机' }, TYPES)
+// ≤1.3 的主机带 Web 控制台地址：拆成独立的「Web 控制台」内容并关联到该主机；登录方式字段已移除
+const v3console = migrateEnv({ id: 'jump', name: 'J', kind: 'server', host: '10.0.0.1', port: 3390, consoleUrl: 'https://jump.example.com/', service: '跳板机' }, TYPES)
 assert.deepEqual(v3console.components, [
-  { key: 'server', type: 'server', host: '10.0.0.1', port: 3390, access: 'ssh', service: '跳板机' },
+  { key: 'server', type: 'server', host: '10.0.0.1', port: 3390, service: '跳板机' },
   { key: 'console', type: 'console', url: 'https://jump.example.com/', hostKey: 'server' },
 ])
-const v5console = migrateEnv({ id: 'z', name: 'Z', components: [{ key: 'server', type: 'server', host: 'h', access: 'rdp', consoleUrl: 'https://h/' }, { key: 'console', type: 'custom', url: 'https://c', consoleUrl: 'https://h/x' }] }, resolveTypes([{ key: 'custom', label: '自定义', category: 'web' }, { key: 'console', label: 'Web 控制台', category: 'web' }]))
-assert.deepEqual(v5console.components.map((c) => [c.key, c.type, c.access, c.hostKey]), [['server', 'server', 'rdp', undefined], ['console-2', 'console', undefined, 'server'], ['console', 'custom', undefined, undefined]], 'the split console follows its host and avoids the taken key')
+const v5console = migrateEnv({ id: 'z', name: 'Z', components: [{ key: 'server', type: 'server', host: 'h', consoleUrl: 'https://h/' }, { key: 'console', type: 'custom', url: 'https://c', consoleUrl: 'https://h/x' }] }, resolveTypes([{ key: 'custom', label: '自定义', category: 'web' }, { key: 'console', label: 'Web 控制台', category: 'web' }]))
+assert.deepEqual(v5console.components.map((c) => [c.key, c.type, c.access, c.hostKey]), [['server', 'server', undefined, undefined], ['console-2', 'console', undefined, 'server'], ['console', 'custom', undefined, undefined]], 'the split console follows its host and avoids the taken key')
 assert.throws(() => migrateEnv(null), code('env/invalid-record'))
 assert.throws(() => migrateEnv({ id: 'bad', name: 'bad', something: 1 }), code('env/invalid-record'), 'unrecognised record shapes are reported instead of silently becoming planes')
 console.log('✓ migrateEnv')
@@ -257,7 +255,7 @@ assert.equal(updated.env.history.length, 1)
 assert.deepEqual(updated.env.history[0], { version: 'v1.0.0', note: '升级', at: NOW })
 assert.equal(updated.env.note, 'x')
 assert.equal(updated.env.name, '测试环境')
-assert.deepEqual(updated.env.components, [{ key: 'server', type: 'server', host: 'h2', access: 'ssh' }, { key: 'admin', type: 'admin', url: 'https://a2' }])
+assert.deepEqual(updated.env.components, [{ key: 'server', type: 'server', host: 'h2' }, { key: 'admin', type: 'admin', url: 'https://a2' }])
 assert.deepEqual(updated.keyMap, { server: 'server', admin: 'admin' })
 // components omitted → unchanged
 const untouched = computeNextEnv(made.env, { name: 'renamed' }, TYPES, NOW)
@@ -363,9 +361,9 @@ assert.equal(view.versionHistory.length, 0)
 assert.deepEqual(view.tags, [])
 assert.deepEqual(view.components.map((c) => [c.key, c.type, c.typeLabel, c.category]), [['admin', 'admin', '管理面', 'web'], ['business', 'business', '业务面', 'web'], ['tenant', 'tenant', '租户面', 'web'], ['server', 'server', '主机', 'server']])
 // web 内容附带关联主机摘要（host），主机附带被引用列表（links）
-const linkedView = viewOf({ id: 'l', name: 'L', version: '', tags: [], createdAt: NOW, updatedAt: NOW, history: [], components: [{ key: 'server', type: 'server', host: '1.1.1.1', port: 22, access: 'ssh', service: 'SSH 后端' }, { key: 'business', type: 'business', url: 'http://1.1.1.1:31943', hostKey: 'server', webUsername: 'u' }] }, { components: { server: { serverPassword: 'pw' } } }, DEFAULT_SETTINGS, {}, false, TYPES)
+const linkedView = viewOf({ id: 'l', name: 'L', version: '', tags: [], createdAt: NOW, updatedAt: NOW, history: [], components: [{ key: 'server', type: 'server', host: '1.1.1.1', port: 22, service: 'SSH 后端' }, { key: 'business', type: 'business', url: 'http://1.1.1.1:31943', hostKey: 'server', webUsername: 'u' }] }, { components: { server: { serverPassword: 'pw' } } }, DEFAULT_SETTINGS, {}, false, TYPES)
 const [hostView, webView] = linkedView.components
-assert.equal(webView.host.summary, '1.1.1.1:22（SSH）')
+assert.equal(webView.host.summary, '1.1.1.1:22')
 assert.equal(webView.host.loginCommand, 'ssh root@1.1.1.1')
 assert.equal(webView.host.service, 'SSH 后端')
 assert.deepEqual(hostView.links, [{ key: 'business', typeLabel: '业务面', name: undefined }])
@@ -374,7 +372,6 @@ assert.equal(view.components[0].url, 'https://a.example.com')
 assert.equal(view.components[1].web.username, 'biz')
 assert.equal(view.components[3].host, 'db.internal')
 assert.equal(view.components[3].port, 2222)
-assert.equal(view.components[3].accessLabel, 'SSH')
 assert.equal(view.components[3].service, 'db')
 assert.equal(view.components[3].account.username, 'ops')
 assert.equal(JSON.stringify(view).includes('"A"'), false, 'no plaintext without reveal')
@@ -401,14 +398,10 @@ console.log('✓ resolveAccounts / viewOf / accountsOf')
 
 // serverLoginCommand (component view level)
 assert.equal(serverLoginCommand(view.components[3]), 'ssh ops@db.internal -p 2222')
-assert.equal(serverLoginCommand({ host: '192.168.1.53', access: 'ssh', account: { username: 'root' } }), 'ssh root@192.168.1.53')
-assert.equal(serverLoginCommand({ host: 'h', port: 22, access: 'ssh' }), 'ssh root@h', 'default ssh port omitted; default user root')
-assert.equal(serverLoginCommand({ host: 'h', port: 3390, access: 'rdp' }), 'mstsc /v:h:3390')
-assert.equal(serverLoginCommand({ host: 'h', port: 3389, access: 'rdp' }), 'mstsc /v:h')
-assert.equal(serverLoginCommand({ host: 'h', access: 'web' }), 'ssh root@h', 'web access no longer exists on hosts; a console is a separate web component, so a legacy value falls back to ssh')
-assert.equal(serverLoginCommand({ host: 'h', access: 'other', port: 22 }), '')
-assert.equal(serverLoginCommand({ host: 'h', access: 'other' }), '')
-assert.equal(serverLoginCommand({ host: '[fe80::1]', port: 2222, access: 'ssh', account: { username: 'ops' } }), 'ssh ops@fe80::1 -p 2222')
+assert.equal(serverLoginCommand({ host: '192.168.1.53', account: { username: 'root' } }), 'ssh root@192.168.1.53')
+assert.equal(serverLoginCommand({ host: 'h', port: 22 }), 'ssh root@h', 'default ssh port omitted; default user root')
+assert.equal(serverLoginCommand({ host: 'h' }), 'ssh root@h', 'web access no longer exists on hosts; a console is a separate web component, so a legacy value falls back to ssh')
+assert.equal(serverLoginCommand({ host: '[fe80::1]', port: 2222, account: { username: 'ops' } }), 'ssh ops@fe80::1 -p 2222')
 assert.equal(serverLoginCommand({}), '')
 console.log('✓ serverLoginCommand')
 
@@ -429,7 +422,6 @@ assert.deepEqual(DEFAULT_COMPONENT, { type: 'server' })
 assert.deepEqual(BUILTIN_TYPES.map((t) => [t.key, t.label, t.category]), [['server', '主机', 'server']], 'only 主机 is built-in')
 assert.deepEqual(DEFAULT_REQUIRED, { web: { url: true, webPassword: true }, server: { host: true } })
 assert.deepEqual(FORMER_BUILTIN_TYPES.map((t) => t.label), ['管理面', '业务面', '租户面', 'Web 控制台'])
-assert.deepEqual(SERVER_ACCESS_LABELS, { ssh: 'SSH', rdp: '远程桌面', other: '其他' })
 assert.equal(normalizeWebUrl('1.1.1.1:31943'), 'http://1.1.1.1:31943')
 assert.equal(normalizeWebUrl('mailto:a@b.c'), 'mailto:a@b.c')
 assert.ok(envDomain.tables.envs.valueSchema && envDomain.tables.settings.valueSchema && envDomain.tables.types.valueSchema)
