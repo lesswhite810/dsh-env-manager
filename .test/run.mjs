@@ -112,6 +112,10 @@ assert.throws(() => computeComponents([], [{ type: 'admin', url: '' }]), code('e
 assert.throws(() => computeComponents([], [{ type: 'admin', url: 'javascript:alert(1)' }]), code('env/invalid-url'))
 assert.throws(() => computeComponents([], [{ type: 'server', host: 'h', consoleUrl: 'ftp://x' }]), code('env/invalid-url'))
 assert.throws(() => computeComponents([], [{ type: 'server', host: 'h', access: 'telnet' }]), code('env/invalid-access'))
+// 服务器可以没有 Web 界面：Web 控制台地址可留空（登录方式为 SSH / 远程桌面 / 其他）；但选择了「Web 控制台」就必须给出地址
+const noWeb = computeComponents([], [{ type: 'server', host: 'dns.internal', service: 'DNS' }]).components[0]
+assert.deepEqual({ host: noWeb.host, access: noWeb.access, consoleUrl: noWeb.consoleUrl }, { host: 'dns.internal', access: 'ssh', consoleUrl: undefined })
+assert.throws(() => computeComponents([], [{ type: 'server', host: 'h', access: 'web' }]), /Web 控制台，需填写 Web 控制台地址/)
 assert.throws(() => computeComponents([], [{ type: 'server', host: 'h', port: 70000 }]), code('env/invalid-port'))
 assert.throws(() => computeComponents([], [{ type: 'db' }]), code('env/unknown-type'))
 assert.throws(() => computeComponents([], [{ key: 'nope' }]), code('env/component-not-found'))

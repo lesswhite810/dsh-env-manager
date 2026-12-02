@@ -331,6 +331,7 @@ export function computeComponents(prevList, inputList, types = BUILTIN_TYPES) {
       if (consoleUrl && !isHttpUrl(consoleUrl)) throw new EnvError('env/invalid-url', `Web 控制台地址 "${consoleUrl}" 必须是 http(s) 地址。`)
       const access = item.access === undefined ? (base.access ?? (consoleUrl ? 'web' : 'ssh')) : String(item.access ?? '').trim()
       if (!SERVER_ACCESS_KEYS.includes(access)) throw new EnvError('env/invalid-access', `登录方式 "${access}" 无效，可选：${SERVER_ACCESS_KEYS.join(' / ')}。`)
+      if (access === 'web' && !consoleUrl) throw new EnvError('env/missing-field', `${title} 的登录方式是 Web 控制台，需填写 Web 控制台地址（consoleUrl），或改用 SSH / 远程桌面 / 其他。`)
       c.host = normalized.host
       c.port = parsePort(item.port, base.port ?? normalized.port)
       c.access = access

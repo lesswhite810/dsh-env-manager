@@ -846,8 +846,9 @@ ${under('.dem-checks .dem-check')}{margin:0}
         rows.push(h(Field, { key: k('access'), label: '登录方式', required: need(req.access), hint: '决定「登录命令」的格式' },
           h('select', { className: 'dem-input', value: item.access, onChange: setItem('access'), required: need(req.access) },
             Object.entries(SERVER_ACCESS_LABELS).map(([value, label]) => h('option', { key: value, value }, label)))));
-        rows.push(h(Field, { key: k('console'), label: 'Web 控制台地址', required: need(req.consoleUrl), hint: req.consoleUrl ? undefined : '可选' },
-          h('input', { className: 'dem-input', type: 'url', value: item.consoleUrl, onChange: setItem('consoleUrl'), placeholder: 'https://host:8443', required: need(req.consoleUrl), spellCheck: false })));
+        const webAccess = item.access === 'web'
+        rows.push(h(Field, { key: k('console'), label: 'Web 控制台地址', required: webAccess || need(req.consoleUrl), hint: webAccess ? '登录方式为 Web 控制台时必填' : (item.consoleUrl || need(req.consoleUrl) ? undefined : '可选；服务器没有 Web 界面时留空') },
+          h('input', { className: 'dem-input', type: 'url', value: item.consoleUrl, onChange: setItem('consoleUrl'), placeholder: webAccess ? 'https://host:8443' : 'https://host:8443（无 Web 界面可留空）', required: webAccess || need(req.consoleUrl), spellCheck: false })));
         rows.push(h(Field, { key: k('service'), label: '服务说明', required: need(req.service) },
           h('input', { className: 'dem-input', value: item.service, onChange: setItem('service'), placeholder: '例如 DNS / DHCP', required: need(req.service) })));
         rows.push(h(Field, { key: k('user'), label: '系统账号', hint: '默认 ' + settings.serverUsername },
