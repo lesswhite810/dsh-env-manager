@@ -563,4 +563,36 @@ const pad = (n) => String(n).padStart(2, '0')
 assert.equal(formatTime(new Date(now.getFullYear(), 11, 1, 9, 5).toISOString()), '12-01 09:05')
 assert.equal(formatTime(''), '—')
 
+// ---- 标签筛选：「名:值」标签是筛选维度（每个维度一行，可同时选），普通标签只展示
+const { parseTag, tagDimensions, hasTag, FilterRows } = mod.__internals
+assert.deepEqual(parseTag('环境:开发'), { name: '环境', value: '开发' })
+assert.deepEqual(parseTag('项目：A 项目'), { name: '项目', value: 'A 项目' }, 'full-width colon + trimming')
+assert.deepEqual(parseTag('a:b:c'), { name: 'a', value: 'b:c' }, 'split at the first colon')
+assert.equal(parseTag('生产'), null); assert.equal(parseTag('环境:'), null); assert.equal(parseTag(':开发'), null); assert.equal(parseTag(':'), null); assert.equal(parseTag('  :  '), null); assert.equal(parseTag(7), null)
+const dimEnvs = [
+  { id: 'a', tags: ['生产', '环境:开发', '项目:B', '环境:开发'] },
+  { id: 'b', tags: ['环境:测试', '项目:A'] },
+  { id: 'c', tags: ['环境：开发', '项目:A', '内部'] },
+  { id: 'd', tags: [] },
+]
+assert.deepEqual(tagDimensions(dimEnvs), [
+  { name: '环境', values: [{ value: '测试', count: 1 }, { value: '开发', count: 2 }] },
+  { name: '项目', values: [{ value: 'A', count: 2 }, { value: 'B', count: 1 }] },
+], 'plain tags ignored, per-env duplicates counted once, full-width colon equals ASCII, values sorted zh')
+assert.deepEqual(tagDimensions([{ tags: ['生产', 'x'] }]), [])
+assert.equal(hasTag(dimEnvs[2], '环境', '开发'), true); assert.equal(hasTag(dimEnvs[0], '环境', '开发'), true); assert.equal(hasTag(dimEnvs[1], '环境', '开发'), false); assert.equal(hasTag(dimEnvs[0], '项目', 'A'), false); assert.equal(hasTag({ id: 'e' }, '环境', '开发'), false)
+const dimsOf = (filters) => tagDimensions(filters)
+const rowsHtml = renderToString(h(FilterRows, { filters: dimsOf(dimEnvs), dims: { 环境: '开发' }, onChange() {} }))
+assert.equal((rowsHtml.match(/class="dem-filter-row"/g) || []).length, 2, 'one row per dimension')
+assert.deepEqual(Array.from(rowsHtml.matchAll(/class="dem-filter-name">([^<]+)</g), (m) => m[1]), ['环境', '项目'])
+assert.deepEqual(Array.from(rowsHtml.matchAll(/class="dem-chip dem-chip-on" aria-pressed="true"[^>]*>([^<]+)</g), (m) => m[1]), ['开发', '全部'], 'active value in row 1, 全部 in row 2')
+assert.deepEqual(Array.from(rowsHtml.matchAll(/title="(\d+) 个环境"/g), (m) => Number(m[1])), [1, 2, 2, 1], 'counts follow the chip order (测试, 开发 | A, B)')
+assert.equal(rowsHtml.includes('生产') || rowsHtml.includes('内部'), false, 'plain tags never become chips')
+assert.equal(rowsHtml.includes('aria-label="按标签筛选"'), true)
+const rowsNone = renderToString(h(FilterRows, { filters: dimsOf(dimEnvs), dims: {}, onChange() {} }))
+assert.equal((rowsNone.match(/dem-chip-on/g) || []).length, 2, 'nothing selected → 全部 active in every row')
+const tagsField = renderToString(h(EnvForm, { initial: newForm(TYPES), settings: DEFAULT_SETTINGS, types: TYPES, onSaved() {}, onCancel() {} }))
+assert.match(tagsField, /逗号分隔；「名:值」形式的标签可用于筛选/)
+assert.match(tagsField, /placeholder="例如 生产, 华东, 环境:开发, 项目:A"/)
+
 console.log('ALL CLIENT SMOKE TESTS PASSED')
