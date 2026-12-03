@@ -883,13 +883,13 @@ ${under('.dem-checks .dem-check')}{margin:0}
           h('input', { className: 'dem-input', value: item.host, onChange: setItem('host'), placeholder: '192.168.1.53 / dns.internal.example.com', required: true, spellCheck: false })));
         rows.push(h(Field, { key: k('port'), label: '端口', required: need(req.port), hint: req.port ? undefined : 'SSH 默认 22，可省略' },
           h('input', { className: 'dem-input', value: item.port, onChange: setItem('port', (v) => v.replace(/[^\d]/g, '')), placeholder: '例如 22', inputMode: 'numeric', required: need(req.port) })));
-        rows.push(h(Field, { key: k('service'), label: '服务说明', required: need(req.service) },
-          h('input', { className: 'dem-input', value: item.service, onChange: setItem('service'), placeholder: '例如 DNS / DHCP', required: need(req.service) })));
         rows.push(h(Field, { key: k('user'), label: '系统账号', hint: '默认 ' + settings.serverUsername },
           h('input', { className: 'dem-input', value: item.serverUsername, onChange: setItem('serverUsername'), placeholder: settings.serverUsername, autoComplete: 'off', spellCheck: false })));
         rows.push(h(Field, { key: k('pass'), label: '密码', required: need(req.serverPassword) && !settings.hasDefaultServerPassword && !(item.hasServer && !isNew), hint: isNew ? (settings.hasDefaultServerPassword ? '留空则使用默认主机密码' : (req.serverPassword ? undefined : '可选')) : '留空保持不变' },
           h('input', { className: 'dem-input', type: 'password', value: item.serverPassword, onChange: setItem('serverPassword'), placeholder: isNew ? (settings.hasDefaultServerPassword ? '留空则使用默认主机密码' : (req.serverPassword ? '必填' : '可选')) : '留空保持不变', required: need(req.serverPassword) && !settings.hasDefaultServerPassword && !(item.hasServer && !isNew), autoComplete: 'new-password' }),
           !isNew && item.hasServer ? h('label', { className: 'dem-check' }, h('input', { type: 'checkbox', checked: !!item.clearServer, disabled: !!item.serverPassword, onChange: setItem('clearServer') }), '清除自设密码，恢复默认') : null));
+        rows.push(h(Field, { key: k('service'), label: '服务说明', required: need(req.service), span: 2 },
+          h('input', { className: 'dem-input', value: item.service, onChange: setItem('service'), placeholder: '例如 DNS / DHCP', required: need(req.service) })));
       }
       return rows;
     }
