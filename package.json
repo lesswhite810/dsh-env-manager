@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-env-manager",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "private": true,
   "description": "环境管理：在对话中查询/修改环境并跳转业务面、管理面、租户面；支持版本管理，保存登录账号密码与后台账号密码",
   "license": "MIT",

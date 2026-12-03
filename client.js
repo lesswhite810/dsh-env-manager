@@ -200,8 +200,11 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-stat{padding:10px 14px;border:1px solid var(--dem-border);border-radius:10px;background:var(--dem-surface)}
 .dem-stat-num{font-size:18px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums}
 .dem-stat-label{color:var(--dem-text-3);font-size:12px;margin-top:2px}
-.dem-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(360px,100%),1fr));gap:14px}
+.dem-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(360px,100%),1fr));gap:14px;align-items:start}
 .dem-grid-1{grid-template-columns:1fr}
+.dem-group{margin-bottom:18px}
+.dem-group-title{font-size:13px;font-weight:600;margin:0 0 10px;display:flex;align-items:center;gap:8px;min-width:0}
+.dem-group-count{font-size:12px;font-weight:400;color:var(--dem-text-3)}
 .dem-card{background:var(--dem-surface);border:1px solid var(--dem-border);border-radius:12px;padding:16px}
 .dem-card + .dem-card{margin-top:14px}
 .dem-section-title{font-size:13px;font-weight:600;margin:0 0 12px;display:flex;align-items:center;gap:8px}
@@ -219,8 +222,9 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-envcard{display:flex;flex-direction:column;gap:10px;min-width:0;padding:16px;background:var(--dem-surface);border:1px solid var(--dem-border);border-radius:12px;transition:border-color .15s,background .15s}
 .dem-envcard:hover{border-color:var(--dem-border-strong)}
 .dem-envcard-head{display:flex;align-items:center;gap:8px;min-width:0}
-.dem-envcard-name{font-size:15px;font-weight:600;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;border-radius:4px}
+.dem-envcard-name{font-size:15px;font-weight:600;flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;border-radius:4px}
 .dem-envcard-name:hover{color:var(--dem-link)}
+.dem-envcard-tags{display:flex;gap:4px;flex-wrap:wrap;min-width:0}
 .dem-envcard-meta{display:flex;gap:10px;flex-wrap:wrap;color:var(--dem-text-3);font-size:12px;align-items:center}
 .dem-id{font-family:${MONO};color:var(--dem-text-2)}
 .dem-comps{display:flex;flex-direction:column;gap:6px;min-width:0}
@@ -235,6 +239,8 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-comp-actions{display:flex;gap:1px}
 .dem-accts{display:flex;gap:4px 14px;flex-wrap:wrap;font-size:12px;color:var(--dem-text-3);min-width:0}
 .dem-acct{display:inline-flex;align-items:center;gap:5px;min-width:0;white-space:nowrap}
+.dem-acct-actions{display:inline-flex;align-items:center;gap:1px;margin-left:-2px}
+.dem-iconbtn-sm{width:22px;height:22px;font-size:13px}
 .dem-acct b{font-weight:500;color:var(--dem-text);font-family:${MONO}}
 .dem-confirm{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dem-danger) 35%,transparent);background:var(--dem-danger-hover);font-size:12px}
 .dem-confirm-text{color:var(--dem-danger);flex:1;min-width:120px}
@@ -536,14 +542,14 @@ ${under('.dem-checks .dem-check')}{margin:0}
         h(CopyButton, { title: '复制密码', onCopy: () => onCopy(kind, plane) }),
         inherited ? h(SourceBadge, { source: account.passwordSource }) : null);
     }
-    /** 懒加载生效密码；仅在用户点击「显示 / 复制」时请求 */
+    /** 懒加载生效密码；仅在用户点击「显示 / 复制」时请求。每个账号行独立显示：revealed = { [组件 key]: { [账号类型]: true } } */
     function useAccounts(env) {
       const [accounts, setAccounts] = useState({});
-      const [revealed, setRevealed] = useState(false);
+      const [revealed, setRevealed] = useState({});
       const [loading, setLoading] = useState(false);
       const [error, setError] = useState('');
       const id = env && env.id;
-      useEffect(() => { setAccounts({}); setRevealed(false); setError(''); }, [id]);
+      useEffect(() => { setAccounts({}); setRevealed({}); setError(''); }, [id]);
       const ensure = useCallback(async () => {
         if (Object.keys(accounts).length) return accounts;
         setLoading(true); setError('');
@@ -551,9 +557,11 @@ ${under('.dem-checks .dem-check')}{margin:0}
         catch (e) { setError(e.message || String(e)); return null; }
         finally { setLoading(false); }
       }, [id, accounts]);
-      const toggle = useCallback(async () => {
-        if (revealed) { setRevealed(false); return; }
-        if (await ensure()) setRevealed(true);
+      const isRevealed = useCallback((kind, plane) => !!(revealed[plane] && revealed[plane][kind]), [revealed]);
+      const toggle = useCallback(async (kind, plane) => {
+        const on = !!(revealed[plane] && revealed[plane][kind]);
+        if (on) { setRevealed((prev) => ({ ...prev, [plane]: { ...(prev[plane] || {}), [kind]: false } })); return; }
+        if (await ensure()) setRevealed((prev) => ({ ...prev, [plane]: { ...(prev[plane] || {}), [kind]: true } }));
       }, [revealed, ensure]);
       const copy = useCallback(async (kind, plane) => {
         const all = await ensure();
@@ -562,16 +570,16 @@ ${under('.dem-checks .dem-check')}{margin:0}
         if (!value) { setError('该环境未保存此密码'); return false; }
         return copyText(value);
       }, [ensure]);
-      return { accounts, revealed, error, setError, toggle, copy, loading };
+      return { accounts, error, setError, isRevealed, toggle, copy, loading };
     }
-    /** 单个账号块（Web 登录 / 后端账号 / 系统账号）：账号 + 来源徽章，密码 + 显示/复制 */
-    function AccountBlock({ title, kind, plane, data, accounts, revealed, loading, onToggle, onCopy }) {
+    /** 单个账号块（Web 登录 / 后端账号 / 系统账号）：账号 + 复制 + 来源徽章，密码 + 显示/复制 */
+    function AccountBlock({ title, kind, plane, data, accounts, revealed, loading, onToggle, onCopy, onCopyUsername }) {
       const acc = data || {};
       return h('div', { className: 'dem-account' },
         h('div', { className: 'dem-account-title' }, title),
         h('div', { className: 'dem-account-row' }, h('span', { className: 'dem-account-label' }, '账号'),
           acc.username
-            ? h('span', { className: 'dem-secret' }, h('span', { className: 'dem-secret-value' }, acc.username), acc.usernameSource === 'default' ? h(SourceBadge, { source: 'config' }) : null)
+            ? h('span', { className: 'dem-secret' }, h('span', { className: 'dem-secret-value' }, acc.username), acc.usernameSource === 'default' ? h(SourceBadge, { source: 'config' }) : null, onCopyUsername ? h(CopyButton, { title: '复制账号', onCopy: () => onCopyUsername(acc.username) }) : null)
             : h('span', { className: 'dem-muted' }, '未设置')),
         h('div', { className: 'dem-account-row' }, h('span', { className: 'dem-account-label' }, '密码'),
           h(SecretValue, { account: acc, kind, plane, accounts, revealed, loading, onToggle, onCopy })));
@@ -598,17 +606,25 @@ ${under('.dem-checks .dem-check')}{margin:0}
     // 环境卡片 / 组件行
     // ---------------------------------------------------------------------------
     /** 卡片内的账号摘要：Web admin •••• ｜ 后端 sopuser •••• ｜ 系统账号 root ••••（继承来源带徽章） */
-    function AccountSummary({ data, kind }) {
+    /** 卡片内的账号摘要：Web admin •••• ｜ 后端 sopuser •••• ｜ 系统账号 root ••••（继承来源带徽章）；传入 sec 时提供 复制账号 / 显示 / 复制密码 */
+    function AccountSummary({ data, kind, plane, sec }) {
       const acc = data || {};
-      return h('span', { className: 'dem-acct', title: KIND_LABEL[kind] + '：' + (acc.username || '未设置') + (acc.hasPassword ? '，密码已保存' : '，未设置密码') },
+      const revealed = !!(sec && sec.isRevealed(kind, plane));
+      const entry = (sec && sec.accounts[plane] && sec.accounts[plane][kind]) || {};
+      const username = acc.username || '';
+      return h('span', { className: 'dem-acct', title: KIND_LABEL[kind] + '：' + (username || '未设置') + (acc.hasPassword ? '，密码已保存' : '，未设置密码') },
         KIND_SHORT[kind], ' ',
-        acc.username ? h('b', null, acc.username) : h('span', { className: 'dem-muted' }, '未设置'),
+        username ? h('b', null, username) : h('span', { className: 'dem-muted' }, '未设置'),
         acc.hasPassword
-          ? h('span', { className: 'dem-mask' }, '••••••')
+          ? h('span', { className: revealed ? 'dem-secret-value' : 'dem-mask', style: revealed ? { fontFamily: MONO } : undefined }, revealed ? (entry.password || '—') : '••••••')
           : h('span', { className: 'dem-muted' }, '无密码'),
-        acc.hasPassword && acc.passwordSource !== 'custom' ? h(SourceBadge, { source: acc.passwordSource }) : null);
+        acc.hasPassword && acc.passwordSource !== 'custom' ? h(SourceBadge, { source: acc.passwordSource }) : null,
+        sec ? h('span', { className: 'dem-acct-actions' },
+          username ? h(CopyButton, { title: '复制账号', onCopy: () => copyText(username) }) : null,
+          acc.hasPassword ? [
+            h('button', { key: 'eye', type: 'button', className: 'dem-iconbtn dem-iconbtn-sm', title: revealed ? '隐藏密码' : '显示密码', 'aria-label': revealed ? '隐藏密码' : '显示密码', disabled: sec.loading, onClick: () => sec.toggle(kind, plane) }, h(Icon, { name: revealed ? 'eyeOff' : 'eye' })),
+            h(CopyButton, { key: 'pw', title: '复制密码', onCopy: () => sec.copy(kind, plane) })] : null) : null);
     }
-    /** 「所在主机」小标签：Web 应用 / 控制台关联到的主机（点击复制登录命令） */
     function HostChip({ host }) {
       if (!host) return null;
       const cmd = host.loginCommand || '';
@@ -617,7 +633,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
         cmd ? h(CopyButton, { text: cmd, title: '复制登录命令：' + cmd }) : null);
     }
     /** 卡片内的一个组件：类型 + 别名 + 地址 / 主机 + 操作 + 账号摘要 */
-    function ComponentRow({ types, c, onOpen, onOpenInApp }) {
+    function ComponentRow({ types, c, sec, onOpen, onOpenInApp }) {
       const server = categoryOf(types, c) === 'server';
       const label = h('span', { className: 'dem-comp-label' }, h('span', { className: 'dem-dot ' + dotClass(types, c) }), typeLabel(types, c));
       const rows = [];
@@ -632,7 +648,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
             h(CopyButton, { text: c.url, title: '复制地址' })) : null));
         rows.push(h('div', { key: 'accts', className: 'dem-accts' },
           c.host ? h(HostChip, { host: c.host }) : null,
-          h(AccountSummary, { data: c.web, kind: 'web' }), h(AccountSummary, { data: c.backend, kind: 'backend' })));
+          h(AccountSummary, { data: c.web, kind: 'web', plane: c.key, sec }), h(AccountSummary, { data: c.backend, kind: 'backend', plane: c.key, sec })));
         return h('div', { className: 'dem-comp-row' }, c.name ? h('span', { className: 'dem-comp-alias dem-muted' }, '「' + c.name + '」') : null, rows);
       }
       const host = hostText(c);
@@ -644,13 +660,14 @@ ${under('.dem-checks .dem-check')}{margin:0}
           host ? h(CopyButton, { text: host, title: '复制主机地址' }) : null)));
       rows.push(h('div', { key: 'accts', className: 'dem-accts' },
         c.service ? h('span', { className: 'dem-acct' }, '服务 ', h('b', { style: { fontFamily: 'inherit' } }, c.service)) : null,
-        h(AccountSummary, { data: c.account, kind: 'server' }),
+        h(AccountSummary, { data: c.account, kind: 'server', plane: c.key, sec }),
         (c.links || []).length ? h('span', { className: 'dem-acct' }, '运行 ', c.links.map((l) => h('span', { key: l.key, className: 'dem-badge dem-badge-tag', title: l.key }, l.typeLabel + (l.name ? '「' + l.name + '」' : '')))) : null));
       return h('div', { className: 'dem-comp-row' }, c.name ? h('span', { className: 'dem-comp-alias dem-muted' }, '「' + c.name + '」') : null, rows);
     }
     function EnvCard({ env, types, onOpen, onOpenInApp, onOpenDetail, onEdit, onDeleted, compact: compactMode }) {
       const [confirm, setConfirm] = useState(false);
       const [error, setError] = useState('');
+      const sec = useAccounts(env);
       const components = (env && env.components) || [];
       const remove = async () => {
         try { await deleteEnv(env.id); setError(''); setConfirm(false); if (onDeleted) onDeleted(env.id); }
@@ -660,15 +677,15 @@ ${under('.dem-checks .dem-check')}{margin:0}
         h('div', { className: 'dem-envcard-head' },
           h('span', { className: 'dem-envcard-name', title: env.name, role: 'link', tabIndex: 0, onClick: onOpenDetail, onKeyDown: (e) => { if (e.key === 'Enter') onOpenDetail(); } }, env.name),
           h('span', { className: 'dem-badge dem-badge-ver' }, env.version || '—'),
-          h('span', { className: 'dem-grow' }),
-          (env.tags || []).map((tag) => h('span', { key: tag, className: 'dem-badge dem-badge-tag' }, tag))),
+          h('span', { className: 'dem-grow' })),
+        (env.tags || []).length ? h('div', { className: 'dem-envcard-tags' }, env.tags.map((tag) => h('span', { key: tag, className: 'dem-badge dem-badge-tag', title: '标签：' + tag }, tag))) : null,
         h('div', { className: 'dem-envcard-meta' },
           h('span', { className: 'dem-id' }, env.id),
           env.updatedAt ? h('span', null, '更新于 ', formatTime(env.updatedAt)) : null,
           (env.versionHistory || []).length ? h('span', null, env.versionHistory.length + ' 个历史版本') : null),
         h('div', { className: 'dem-comps' },
           components.length
-            ? components.map((c) => h(ComponentRow, { key: c.key, types, c, onOpen, onOpenInApp }))
+            ? components.map((c) => h(ComponentRow, { key: c.key, types, c, sec, onOpen, onOpenInApp }))
             : h('div', { className: 'dem-comp-row' }, h('span', { className: 'dem-muted' }, '尚无内容，点击「编辑」添加'))),
         confirm ? h(ConfirmRow, { text: '确认删除环境「' + env.name + '」？密码将一并删除。', onConfirm: remove, onCancel: () => setConfirm(false) }) : null,
         h('div', { className: 'dem-envcard-foot' },
@@ -676,7 +693,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
             h('button', { type: 'button', className: 'dem-btn dem-btn-sm', onClick: onOpenDetail }, h(Icon, { name: 'info' }), '详情'),
             h('button', { type: 'button', className: 'dem-btn dem-btn-sm', onClick: onEdit }, h(Icon, { name: 'edit' }), '编辑')),
           h('div', { className: 'dem-row' },
-            error ? h('span', { className: 'dem-inline-error', title: error }, error) : null,
+            error || sec.error ? h('span', { className: 'dem-inline-error', title: error || sec.error }, error || sec.error) : null,
             h('button', { type: 'button', className: 'dem-iconbtn dem-iconbtn-danger', title: '删除环境', 'aria-label': '删除环境', onClick: () => { setError(''); setConfirm(true); } }, h(Icon, { name: 'trash' })))));
     }
 
@@ -688,7 +705,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
       const server = categoryOf(types, c) === 'server';
       const name = h('span', { className: 'dem-comp-name' }, h('span', { className: 'dem-dot ' + dotClass(types, c) }), typeLabel(types, c), c.name ? h('span', { className: 'dem-muted' }, '「' + c.name + '」') : null);
       const keyTag = h('span', { className: 'dem-comp-key' }, c.key);
-      const accountProps = { accounts: sec.accounts, revealed: sec.revealed, loading: sec.loading, onToggle: sec.toggle, onCopy: sec.copy };
+      const accountProps = (kind) => ({ accounts: sec.accounts, revealed: sec.isRevealed(kind, c.key), loading: sec.loading, onToggle: () => sec.toggle(kind, c.key), onCopy: sec.copy, onCopyUsername: (text) => copyText(text) });
       const urlRow = (url, label, openLabel) => h('div', { className: 'dem-comp-url-row' },
         h('span', { className: 'dem-account-label' }, label || '地址'),
         h('span', { className: 'dem-url', title: url }, url),
@@ -709,8 +726,8 @@ ${under('.dem-checks .dem-check')}{margin:0}
             : h('div', { className: 'dem-comp-url-row' }, h('span', { className: 'dem-account-label' }, '地址'), h('span', { className: 'dem-comp-missing' }, '未配置地址')),
           c.host ? hostRow(c.host) : null,
           h('div', { className: 'dem-account-grid' },
-            h(AccountBlock, { key: 'web', title: 'Web 登录', kind: 'web', plane: c.key, data: c.web, ...accountProps }),
-            h(AccountBlock, { key: 'backend', title: '后端账号', kind: 'backend', plane: c.key, data: c.backend, ...accountProps })));
+            h(AccountBlock, { key: 'web', title: 'Web 登录', kind: 'web', plane: c.key, data: c.web, ...accountProps('web') }),
+            h(AccountBlock, { key: 'backend', title: '后端账号', kind: 'backend', plane: c.key, data: c.backend, ...accountProps('backend') })));
       }
       const host = hostText(c);
       const cmd = serverLoginCommand(c);
@@ -722,7 +739,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
           h('div', { className: 'dem-account' },
             row('主机', h('span', { className: 'dem-host' }, host), h(CopyButton, { text: host, title: '复制主机地址' })),
             row('服务', c.service || '')),
-          h(AccountBlock, { key: 'server', title: '系统账号', kind: 'server', plane: c.key, data: c.account, ...accountProps })),
+          h(AccountBlock, { key: 'server', title: '系统账号', kind: 'server', plane: c.key, data: c.account, ...accountProps('server') })),
         cmd ? h('div', { className: 'dem-comp-url-row', style: { marginTop: 12 } },
           h('span', { className: 'dem-account-label' }, '登录命令'),
           h('div', { className: 'dem-cmd dem-grow' }, h('code', null, cmd)),
@@ -1199,8 +1216,19 @@ ${under('.dem-checks .dem-check')}{margin:0}
         }
         return () => { alive = false; document.removeEventListener('visibilitychange', onVisible); if (typeof unsub === 'function') unsub(); };
       }, []); // eslint-disable-line react-hooks/exhaustive-deps
-      const allTags = useMemo(() => Array.from(new Set(envs.flatMap((e) => e.tags || []))).sort(), [envs]);
+      const [grouped, setGrouped] = useState(true);
+      const allTags = useMemo(() => Array.from(new Set(envs.flatMap((e) => e.tags || []))).sort((a, b) => a.localeCompare(b, 'zh-CN')), [envs]);
       const filtered = useMemo(() => envs.filter((e) => (!tag || (e.tags || []).includes(tag)) && matches(e, query, types)), [envs, tag, query, types]);
+      /** 按标签分组：一个环境有多个标签时会出现在每个分组里；没有标签的归入「未分组」 */
+      const groups = useMemo(() => {
+        const byTag = new Map(allTags.map((name) => [name, []]));
+        const rest = [];
+        for (const e of filtered) { const tags = e.tags || []; if (!tags.length) rest.push(e); for (const name of tags) if (byTag.has(name)) byTag.get(name).push(e); }
+        const list = [...byTag].filter(([, items]) => items.length).map(([name, items]) => ({ name, items }));
+        if (rest.length) list.push({ name: '', items: rest });
+        return list;
+      }, [filtered, allTags]);
+      const showGroups = grouped && allTags.length > 0 && !tag;
       const openInApp = (url) => jumpInAppFromPage(ctx, url);
       const openExternal = (url) => jump(ctx, url, true);
       const current = view.id ? envs.find((e) => e.id === view.id) : undefined;
@@ -1241,7 +1269,8 @@ ${under('.dem-checks .dem-check')}{margin:0}
           h(SearchBox, { value: query, onChange: setQuery, placeholder: '搜索名称、地址、主机、账号或标签' }),
           allTags.length ? h('div', { className: 'dem-chips' },
             h('button', { type: 'button', className: 'dem-chip' + (tag ? '' : ' dem-chip-on'), onClick: () => setTag('') }, '全部'),
-            allTags.map((t) => h('button', { key: t, type: 'button', className: 'dem-chip' + (tag === t ? ' dem-chip-on' : ''), onClick: () => setTag(tag === t ? '' : t) }, t))) : null),
+            allTags.map((t) => h('button', { key: t, type: 'button', className: 'dem-chip' + (tag === t ? ' dem-chip-on' : ''), onClick: () => setTag(tag === t ? '' : t) }, t)),
+            h('button', { key: '__group', type: 'button', className: 'dem-chip' + (grouped ? ' dem-chip-on' : ''), onClick: () => setGrouped(!grouped), title: '按标签分区显示，无标签的环境归入「未分组」' }, '按标签分组')) : null),
         error ? h('div', { className: 'dem-error', role: 'alert' }, '加载失败：', error, ' ', h('button', { type: 'button', className: 'dem-btn dem-btn-sm', onClick: reload }, '重试')) : null,
         loading && !envs.length
           ? h('div', { className: 'dem-loading' }, h('div', { className: 'dem-skeleton', style: { width: 200 } }), h('div', { className: 'dem-skeleton dem-skeleton-card' }), h('div', { className: 'dem-skeleton dem-skeleton-card' }))
@@ -1255,7 +1284,11 @@ ${under('.dem-checks .dem-check')}{margin:0}
               ? h('div', { className: 'dem-empty' }, h('div', { className: 'dem-empty-title' }, '没有匹配的环境'), h('div', null, '换个关键词或标签试试'))
               : h('div', null,
                 h(Stats, { envs: filtered, types }),
-                h('div', { className: 'dem-grid' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload })))),
+                showGroups
+                  ? groups.map((g) => h('section', { key: g.name || '__none', className: 'dem-group' },
+                      h('h2', { className: 'dem-group-title' }, g.name || '未分组', h('span', { className: 'dem-group-count' }, g.items.length + ' 个')),
+                      h('div', { className: 'dem-grid' }, g.items.map((env) => h(EnvCard, { key: env.id + '@' + g.name, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload })))))
+                  : h('div', { className: 'dem-grid' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload })))),
         h('div', { className: 'dem-hint' }, '环境由若干「内容」组成：Web 应用 / 系统（管理面、业务面等，类型可在「类型管理」中增删）填地址与账号密码，地址可直接输入 IP:端口；主机填 IP / 域名与系统账号，可复制登录命令，Web 应用可关联「所在主机」。账号规则：Web 账号默认 ' + settings.webUsername + '，后端账号默认 ' + settings.backendUsername + '，主机系统账号默认 ' + settings.serverUsername + '；Web 密码各应用单独设置、互不继承，后端密码 / 主机密码留空时使用「默认账号」中的默认密码。密码保存在 DSH 凭据库中，仅点击「显示」或「复制」时读取。对话中可用 /env 或 env_* 工具查询与修改。')), dialog);
     }
     function EnvPanel({ ctx }) {
