@@ -47,6 +47,9 @@ assert.equal(name, 'env-manager')
 assert.deepEqual(inject, ['tools', 'storageDomain', 'credentials'])
 apply(ctx, { extraTypes: [{ key: 'bastion', label: '堡垒机', category: 'server' }] })
 assert.equal(tools.size, 13, 'thirteen tools registered')
+for (const [toolName, tool] of tools) {
+  for (const [key, param] of Object.entries(tool.parameters || {})) assert.notEqual(param.required, false, `${toolName}.${key}: DSH rejects required: false — optional parameters must omit the field`)
+}
 for (const tool of TOOL_NAMES) assert.ok(tools.has(tool), tool)
 assert.ok(commands.has('env'))
 assert.equal(routes.length, 1)

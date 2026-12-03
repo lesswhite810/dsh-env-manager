@@ -1407,7 +1407,8 @@ function registerTools(ctx, store) {
   register({
     name: 'env_check',
     description: '测试环境连通性（从运行 DSH 的电脑发起，只测网络可达，不验证账号密码）：Web 地址发 HTTP 请求看状态码和耗时，主机测 SSH 端口能否连上。省略 id = 测试全部环境。',
-    parameters: { id: { ...ID_PARAM, required: false } },
+    // 可选参数：DSH 的工具 schema 要求 required 只能为 true，可选参数应省略该字段
+    parameters: { id: { type: 'string', description: '环境标识；省略时测试全部环境。' } },
     output: textOutput,
     isConcurrencySafe: () => true,
     presentCall: (args) => ({ card: 'generic', title: `测试环境连通性 ${args.id || '（全部）'}`, kind: 'other' }),
