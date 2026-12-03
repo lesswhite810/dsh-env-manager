@@ -200,11 +200,11 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-stat{padding:10px 14px;border:1px solid var(--dem-border);border-radius:10px;background:var(--dem-surface)}
 .dem-stat-num{font-size:18px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums}
 .dem-stat-label{color:var(--dem-text-3);font-size:12px;margin-top:2px}
-.dem-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(360px,100%),1fr));gap:14px;align-items:start}
-.dem-grid-1{grid-template-columns:1fr}
-.dem-group{margin-bottom:18px}
-.dem-group-title{font-size:13px;font-weight:600;margin:0 0 10px;display:flex;align-items:center;gap:8px;min-width:0}
-.dem-group-count{font-size:12px;font-weight:400;color:var(--dem-text-3)}
+/* 瀑布流：多列布局，卡片从上到下依次排列，不会被同一行最高的卡片撑出空白 */
+.dem-grid{columns:360px;column-gap:14px}
+.dem-grid-1{columns:1}
+.dem-grid .dem-envcard{break-inside:avoid;margin:0 0 14px}
+.dem-grid .dem-envcard:last-child{margin-bottom:0}
 .dem-card{background:var(--dem-surface);border:1px solid var(--dem-border);border-radius:12px;padding:16px}
 .dem-card + .dem-card{margin-top:14px}
 .dem-section-title{font-size:13px;font-weight:600;margin:0 0 12px;display:flex;align-items:center;gap:8px}
@@ -315,7 +315,7 @@ textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;
 .dem-panel .dem-comp-editor .dem-form-grid{grid-template-columns:1fr}
 .dem-add{grid-column:1 / -1;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .dem-add .dem-input{width:auto;min-width:150px}
-@media (max-width:820px){.dem-grid{grid-template-columns:1fr}.dem-page-head{flex-direction:column}.dem-page-actions{align-self:stretch}.dem-form-grid,.dem-comp-editor .dem-form-grid{grid-template-columns:1fr}.dem-field-span2{grid-column:auto}.dem-account-grid{grid-template-columns:1fr}}
+@media (max-width:820px){.dem-page-head{flex-direction:column}.dem-page-actions{align-self:stretch}.dem-form-grid,.dem-comp-editor .dem-form-grid{grid-template-columns:1fr}.dem-field-span2{grid-column:auto}.dem-account-grid{grid-template-columns:1fr}}
 @media (max-width:640px){.dem-page-inner{padding:16px 14px 40px}}
 
 /* 弹窗 */
@@ -1216,19 +1216,8 @@ ${under('.dem-checks .dem-check')}{margin:0}
         }
         return () => { alive = false; document.removeEventListener('visibilitychange', onVisible); if (typeof unsub === 'function') unsub(); };
       }, []); // eslint-disable-line react-hooks/exhaustive-deps
-      const [grouped, setGrouped] = useState(true);
       const allTags = useMemo(() => Array.from(new Set(envs.flatMap((e) => e.tags || []))).sort((a, b) => a.localeCompare(b, 'zh-CN')), [envs]);
       const filtered = useMemo(() => envs.filter((e) => (!tag || (e.tags || []).includes(tag)) && matches(e, query, types)), [envs, tag, query, types]);
-      /** 按标签分组：一个环境有多个标签时会出现在每个分组里；没有标签的归入「未分组」 */
-      const groups = useMemo(() => {
-        const byTag = new Map(allTags.map((name) => [name, []]));
-        const rest = [];
-        for (const e of filtered) { const tags = e.tags || []; if (!tags.length) rest.push(e); for (const name of tags) if (byTag.has(name)) byTag.get(name).push(e); }
-        const list = [...byTag].filter(([, items]) => items.length).map(([name, items]) => ({ name, items }));
-        if (rest.length) list.push({ name: '', items: rest });
-        return list;
-      }, [filtered, allTags]);
-      const showGroups = grouped && allTags.length > 0 && !tag;
       const openInApp = (url) => jumpInAppFromPage(ctx, url);
       const openExternal = (url) => jump(ctx, url, true);
       const current = view.id ? envs.find((e) => e.id === view.id) : undefined;
@@ -1270,7 +1259,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
           allTags.length ? h('div', { className: 'dem-chips' },
             h('button', { type: 'button', className: 'dem-chip' + (tag ? '' : ' dem-chip-on'), onClick: () => setTag('') }, '全部'),
             allTags.map((t) => h('button', { key: t, type: 'button', className: 'dem-chip' + (tag === t ? ' dem-chip-on' : ''), onClick: () => setTag(tag === t ? '' : t) }, t)),
-            h('button', { key: '__group', type: 'button', className: 'dem-chip' + (grouped ? ' dem-chip-on' : ''), onClick: () => setGrouped(!grouped), title: '按标签分区显示，无标签的环境归入「未分组」' }, '按标签分组')) : null),
+            ) : null),
         error ? h('div', { className: 'dem-error', role: 'alert' }, '加载失败：', error, ' ', h('button', { type: 'button', className: 'dem-btn dem-btn-sm', onClick: reload }, '重试')) : null,
         loading && !envs.length
           ? h('div', { className: 'dem-loading' }, h('div', { className: 'dem-skeleton', style: { width: 200 } }), h('div', { className: 'dem-skeleton dem-skeleton-card' }), h('div', { className: 'dem-skeleton dem-skeleton-card' }))
@@ -1284,11 +1273,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
               ? h('div', { className: 'dem-empty' }, h('div', { className: 'dem-empty-title' }, '没有匹配的环境'), h('div', null, '换个关键词或标签试试'))
               : h('div', null,
                 h(Stats, { envs: filtered, types }),
-                showGroups
-                  ? groups.map((g) => h('section', { key: g.name || '__none', className: 'dem-group' },
-                      h('h2', { className: 'dem-group-title' }, g.name || '未分组', h('span', { className: 'dem-group-count' }, g.items.length + ' 个')),
-                      h('div', { className: 'dem-grid' }, g.items.map((env) => h(EnvCard, { key: env.id + '@' + g.name, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload })))))
-                  : h('div', { className: 'dem-grid' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload })))),
+                h('div', { className: 'dem-grid' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload })))),
         h('div', { className: 'dem-hint' }, '环境由若干「内容」组成：Web 应用 / 系统（管理面、业务面等，类型可在「类型管理」中增删）填地址与账号密码，地址可直接输入 IP:端口；主机填 IP / 域名与系统账号，可复制登录命令，Web 应用可关联「所在主机」。账号规则：Web 账号默认 ' + settings.webUsername + '，后端账号默认 ' + settings.backendUsername + '，主机系统账号默认 ' + settings.serverUsername + '；Web 密码各应用单独设置、互不继承，后端密码 / 主机密码留空时使用「默认账号」中的默认密码。密码保存在 DSH 凭据库中，仅点击「显示」或「复制」时读取。对话中可用 /env 或 env_* 工具查询与修改。')), dialog);
     }
     function EnvPanel({ ctx }) {
