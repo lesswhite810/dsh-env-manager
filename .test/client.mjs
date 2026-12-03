@@ -94,11 +94,20 @@ const ACCOUNTS = {
   server: { server: { username: 'root', password: 'rootpw', source: 'custom' } },
 }
 const SERVER_ACCOUNTS = { server: { server: { username: 'root', password: 'rootpw', source: 'custom' } }, console: { web: { username: 'admin', password: null, source: 'none' }, backend: { username: 'sopuser', password: null, source: 'none' } } }
+/** 连通性结果（与 Host checkEnv 的输出形状一致） */
+const CHECK_FIXTURE = (id) => ({ id, checkedAt: '2026-12-03T07:51:49.000Z', results: [
+  { key: 'admin', category: 'web', target: 'http://admin.example.com/', state: 'ok', status: 200, ms: 12 },
+  { key: 'business', category: 'web', target: 'http://1.1.1.1:31943/', state: 'fail', code: 'ETIMEOUT', message: '连接超时' },
+  { key: 'server', category: 'server', target: '1.1.1.1', state: 'ok', ms: 3 },
+], summary: { ok: 2, fail: 1 } })
 const fetchCalls = []
 globalThis.fetch = async (url, init = {}) => {
   fetchCalls.push({ url, init })
   const ok = (result) => ({ ok: true, status: 200, json: async () => ({ ok: true, result }) })
   const method = init.method || 'GET'
+  if (url === '/api/env-manager/check' && method === 'POST') return ok({ checks: [CHECK_FIXTURE('dev'), CHECK_FIXTURE('dns')] })
+  const checkMatch = url.match(/\/envs\/([^/]+)\/check$/)
+  if (checkMatch && method === 'POST') return ok(CHECK_FIXTURE(checkMatch[1]))
   if (url.endsWith('/envs') && method === 'GET') return ok({ envs: [ENV, SERVER, RDP, MIXED], settings: SETTINGS, types: TYPES })
   if (url.endsWith('/secrets')) return ok({ accounts: url.includes('/dns/') ? SERVER_ACCOUNTS : ACCOUNTS })
   if (url.endsWith('/settings')) return ok({ settings: { ...SETTINGS, ...(method === 'POST' ? JSON.parse(init.body) : {}) } })
@@ -594,5 +603,49 @@ assert.equal((rowsNone.match(/dem-chip-on/g) || []).length, 2, 'nothing selected
 const tagsField = renderToString(h(EnvForm, { initial: newForm(TYPES), settings: DEFAULT_SETTINGS, types: TYPES, onSaved() {}, onCancel() {} }))
 assert.match(tagsField, /逗号分隔；「名:值」形式的标签可用于筛选/)
 assert.match(tagsField, /placeholder="例如 生产, 华东, 环境:开发, 项目:A"/)
+
+// ---- connectivity: overall / detail text / badge / line / card / detail / api
+const ci = mod.__internals
+assert.equal(ci.overallOf(null), null)
+assert.deepEqual(ci.overallOf({ results: [], summary: {} }), { state: 'none', label: '无可测内容' })
+assert.deepEqual(ci.overallOf({ results: [{}], summary: { ok: 2, fail: 0, skip: 1 } }), { state: 'ok', label: '全部可达' })
+assert.deepEqual(ci.overallOf({ results: [{}, {}], summary: { ok: 1, fail: 1 } }), { state: 'warn', label: '部分不可达' })
+assert.deepEqual(ci.overallOf({ results: [{}, {}, {}], summary: { fail: 2, error: 1 } }), { state: 'fail', label: '全部不可达' })
+assert.equal(ci.checkDetail({ state: 'ok', category: 'web', status: 200, ms: 86 }), 'HTTP 200 · 86 ms')
+assert.equal(ci.checkDetail({ state: 'ok', category: 'web', status: 200, ms: 86, tlsError: '证书已过期' }), 'HTTP 200 · 86 ms（证书已过期，按可达显示）')
+assert.equal(ci.checkDetail({ state: 'ok', category: 'server', ms: 23 }), 'SSH 端口可连 · 23 ms')
+assert.equal(ci.checkDetail({ state: 'error', status: 502, ms: 12 }), 'HTTP 502 · 12 ms（服务返回错误）')
+assert.equal(ci.checkDetail({ state: 'fail', message: '域名无法解析' }), '域名无法解析')
+const badge = (check, checking) => renderToString(h(ci.CheckBadge, { check, checking }))
+assert.equal(badge(null, false), '', 'untested env renders no badge')
+assert.match(badge(null, true), /测试中…/)
+assert.match(badge(CHECK_FIXTURE('dev'), false), /dem-check-warn"[^>]*>[^<]*<span class="dem-check-dot"><\/span>部分不可达/)
+assert.match(badge({ checkedAt: '2026-12-03T07:51:49.000Z', results: [{}], summary: { fail: 1 } }, false), /dem-check-fail"/)
+assert.ok(badge({ checkedAt: '2026-12-03T07:51:49.000Z', results: [{}], summary: { fail: 1 } }, false).includes('title="最近测试：' + new Date('2026-12-03T07:51:49.000Z').toLocaleTimeString('zh-CN', { hour12: false }) + '（从本机测试，仅表示网络可达，不验证账号密码）"'))
+const line = (result) => text(renderToString(h(ci.CheckLine, { result })))
+assert.equal(line(undefined), ''); assert.equal(line({ state: 'skip', message: '未配置地址' }), '')
+assert.match(line({ state: 'ok', category: 'web', status: 200, ms: 5 }), /连通性\s+HTTP 200 · 5 ms/)
+assert.match(line({ state: 'fail', category: 'server', message: '连接超时' }), /连通性\s+连接超时/)
+assert.match(renderToString(h(ci.CheckLine, { result: { state: 'error', status: 502, ms: 9 } })), /dem-check-warn/)
+const cardPlain = renderToString(h(EnvCard, { env: ENV, types: TYPES, onOpen: noop, onOpenInApp: noop, onOpenDetail: noop, onEdit: noop, onDeleted: noop }))
+assert.equal(cardPlain.includes('测试'), false, 'without onCheck the card has no test button or badge')
+const cardChecked = renderToString(h(EnvCard, { env: ENV, types: TYPES, onOpen: noop, onOpenInApp: noop, onOpenDetail: noop, onEdit: noop, onDeleted: noop, check: CHECK_FIXTURE('dev'), onCheck: noop }))
+assert.match(text(cardChecked), /开发环境 v1\.1\.0 部分不可达/, 'badge sits in the card head next to the version')
+assert.equal((cardChecked.match(/title="测试连通性（从本机发起，仅测网络可达）"/g) || []).length, 1, 'one 测试 button per card')
+assert.equal((cardChecked.match(/dem-check-dot-ok"/g) || []).length, 2, 'ok dots on admin and host rows')
+assert.equal((cardChecked.match(/dem-check-dot-fail"/g) || []).length, 1, 'fail dot on the business row')
+assert.match(cardChecked, /title="连通性：连接超时"/)
+const cardBusy = renderToString(h(EnvCard, { env: ENV, types: TYPES, onOpen: noop, onOpenInApp: noop, onOpenDetail: noop, onEdit: noop, onDeleted: noop, check: CHECK_FIXTURE('dev'), checking: true, onCheck: noop }))
+assert.match(cardBusy, /disabled=""[^>]*>[^<]*<svg[^>]*>[\s\S]*?<\/svg>测试中…/)
+const detailChecked = text(renderToString(h(EnvDetail, { env: ENV, types: TYPES, onBack: noop, onEdit: noop, onDeleted: noop, onOpen: noop, onOpenInApp: noop, check: CHECK_FIXTURE('dev'), onCheck: noop })))
+assert.match(detailChecked, /连通性 HTTP 200 · 12 ms/)
+assert.match(detailChecked, /连通性 连接超时/)
+assert.match(detailChecked, /连通性 SSH 端口可连 · 3 ms/)
+assert.equal((detailChecked.match(/连通性/g) || []).length, 4, 'one button + one line per tested component')
+fetchCalls.length = 0
+assert.deepEqual(await ci.checkEnv('dev'), CHECK_FIXTURE('dev'))
+assert.equal(fetchCalls.at(-1).url, '/api/env-manager/envs/dev/check'); assert.equal(fetchCalls.at(-1).init.method, 'POST')
+assert.deepEqual(await ci.checkAll(), [CHECK_FIXTURE('dev'), CHECK_FIXTURE('dns')])
+assert.equal(fetchCalls.at(-1).url, '/api/env-manager/check'); assert.equal(fetchCalls.at(-1).init.method, 'POST')
 
 console.log('ALL CLIENT SMOKE TESTS PASSED')

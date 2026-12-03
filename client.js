@@ -117,6 +117,7 @@ ${SCOPE}{
   --dem-warn:var(--dsw-alias-state-warn-primary,#f59e0b);
   --dem-warn-soft:var(--dsw-alias-state-warn-tertiary,#fef3c7);
   --dem-warn-text:color-mix(in srgb,var(--dsw-alias-state-warn-label,#d97706) 70%,var(--dsw-alias-label-primary,#0f1115));
+  --dem-ok-text:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 70%,var(--dsw-alias-label-primary,#0f1115));
   --dem-input:var(--dsw-specific-input-major,#fff);
   --dem-tag:var(--dsw-alias-markdown-tag,#f1f3f5);
   --dem-skeleton:var(--dsw-alias-bg-skeleton,rgba(0,0,0,.04));
@@ -274,6 +275,13 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-account-title{font-size:12px;font-weight:600;color:var(--dem-text-2);display:flex;align-items:center;gap:6px}
 .dem-account-row{display:grid;grid-template-columns:36px minmax(0,1fr);align-items:center;gap:8px;font-size:13px;min-height:22px}
 .dem-account-label{color:var(--dem-text-3);font-size:12px}
+.dem-check{display:inline-flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap}
+.dem-check-dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto;background:var(--dem-text-3);display:inline-block}
+.dem-check-ok,.dem-check-dot-ok{color:var(--dem-ok-text)}.dem-check-dot-ok{background:var(--dem-ok-text)}
+.dem-check-warn,.dem-check-dot-warn{color:var(--dem-warn-text)}.dem-check-dot-warn{background:var(--dem-warn-text)}
+.dem-check-fail,.dem-check-dot-fail{color:var(--dem-danger)}.dem-check-dot-fail{background:var(--dem-danger)}
+.dem-check-line{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px;margin-top:6px;flex-wrap:wrap}
+.dem-check-detail{font-family:${MONO};color:var(--dem-text)}
 .dem-secret{display:inline-flex;align-items:center;gap:4px;min-width:0;flex-wrap:wrap}
 .dem-secret-value{font-family:${MONO};word-break:break-all}
 .dem-secret-value.dem-masked{letter-spacing:2px;color:var(--dem-text-3)}
@@ -388,6 +396,8 @@ ${under('.dem-checks .dem-check')}{margin:0}
     const saveType = (key, input) => api('/types/' + encodeURIComponent(key), { body: input }).then(normalizeTypeState);
     const deleteType = (key) => api('/types/' + encodeURIComponent(key), { method: 'DELETE' }).then(normalizeTypeState);
     const restoreType = (key) => api('/types/' + encodeURIComponent(key) + '/restore', { body: {} }).then(normalizeTypeState);
+    const checkEnv = (id) => api('/envs/' + encodeURIComponent(id) + '/check', { body: {} });
+    const checkAll = () => api('/check', { body: {} }).then((r) => (r && r.checks) || []);
 
     // ---------------------------------------------------------------------------
     // 导航 / 工具
@@ -490,6 +500,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
       edit: ['M11.3 2.7l2 2L5.5 12.5l-2.7.7.7-2.7z', 'M10 4l2 2'],
       info: ['M8 11.5V7.5', 'M8 5h.01', 'M8 14.5A6.5 6.5 0 1 0 8 1.5a6.5 6.5 0 0 0 0 13z'],
       back: ['M9.5 3.5L5 8l4.5 4.5'],
+      pulse: ['M2 8h2.5l1.5-4 3 8 1.5-4H14'],
       env: ['M2.5 3h11', 'M2.5 8h11', 'M2.5 13h11', 'M5 1.5v3', 'M11 6.5v3', 'M7 11.5v3'],
       types: ['M2.5 4h11', 'M2.5 8h11', 'M2.5 12h5', 'M10 12l1.5 1.5L14.5 10'],
       gear: ['M8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z', 'M6.8 1.8h2.4l.3 1.5a4.8 4.8 0 0 1 1.3.8l1.5-.5 1.2 2.1-1.1 1a4.9 4.9 0 0 1 0 1.6l1.1 1-1.2 2.1-1.5-.5a4.8 4.8 0 0 1-1.3.8l-.3 1.5H6.8l-.3-1.5a4.8 4.8 0 0 1-1.3-.8l-1.5.5-1.2-2.1 1.1-1a4.9 4.9 0 0 1 0-1.6l-1.1-1 1.2-2.1 1.5.5a4.8 4.8 0 0 1 1.3-.8z'],
@@ -636,10 +647,50 @@ ${under('.dem-checks .dem-check')}{margin:0}
         '主机 ', h('b', null, hostSummary(host)),
         cmd ? h(CopyButton, { text: cmd, title: '复制登录命令：' + cmd }) : null);
     }
+    // ---------------------------------------------------------------------------
+    // 连通性（结果由页面内存保存；测试从本机发起，仅表示网络可达）
+    // ---------------------------------------------------------------------------
+    /** 环境整体状态：null = 未测试；{ state: ok | warn | fail | none, label } */
+    function overallOf(check) {
+      if (!check || !Array.isArray(check.results)) return null;
+      const s = check.summary || {};
+      const tested = (s.ok || 0) + (s.error || 0) + (s.fail || 0);
+      if (!tested) return { state: 'none', label: '无可测内容' };
+      if (!s.fail && !s.error) return { state: 'ok', label: '全部可达' };
+      if (!s.ok) return { state: 'fail', label: '全部不可达' };
+      return { state: 'warn', label: '部分不可达' };
+    }
+    const checkTime = (iso) => new Date(iso).toLocaleTimeString('zh-CN', { hour12: false });
+    function checkDetail(result) {
+      if (!result) return '';
+      if (result.state === 'ok') return result.category === 'server' ? 'SSH 端口可连 · ' + result.ms + ' ms' : 'HTTP ' + result.status + ' · ' + result.ms + ' ms' + (result.tlsError ? '（' + result.tlsError + '，按可达显示）' : '');
+      if (result.state === 'error') return 'HTTP ' + result.status + ' · ' + result.ms + ' ms（服务返回错误）';
+      return result.message || '未测试';
+    }
+    function CheckBadge({ check, checking }) {
+      if (checking) return h('span', { className: 'dem-check dem-muted', role: 'status' }, '测试中…');
+      const overall = overallOf(check);
+      if (!overall) return null;
+      return h('span', { className: 'dem-check ' + (overall.state === 'none' ? 'dem-muted' : 'dem-check-' + overall.state), title: '最近测试：' + checkTime(check.checkedAt) + '（从本机测试，仅表示网络可达，不验证账号密码）' },
+        overall.state === 'none' ? null : h('span', { className: 'dem-check-dot' }), overall.label);
+    }
+    function CheckLine({ result }) {
+      if (!result || result.state === 'skip') return null;
+      return h('div', { className: 'dem-check-line' },
+        h('span', { className: 'dem-account-label' }, '连通性'),
+        h('span', { className: 'dem-check ' + (result.state === 'ok' ? 'dem-check-ok' : result.state === 'error' ? 'dem-check-warn' : 'dem-check-fail') },
+          h('span', { className: 'dem-check-dot' }), checkDetail(result)));
+    }
+    /** 卡片行标签后的连通性小圆点 */
+    function checkDot(check, key) {
+      const result = check && Array.isArray(check.results) ? check.results.find((r) => r.key === key) : undefined;
+      if (!result || result.state === 'skip') return null;
+      return h('span', { className: 'dem-check-dot dem-check-dot-' + (result.state === 'ok' ? 'ok' : result.state === 'error' ? 'warn' : 'fail'), title: '连通性：' + checkDetail(result), 'aria-label': '连通性：' + checkDetail(result) });
+    }
     /** 卡片内的一个组件：类型 + 别名 + 地址 / 主机 + 操作 + 账号摘要 */
-    function ComponentRow({ types, c, sec, onOpen, onOpenInApp }) {
+    function ComponentRow({ types, c, sec, onOpen, onOpenInApp, check }) {
       const server = categoryOf(types, c) === 'server';
-      const label = h('span', { className: 'dem-comp-label' }, h('span', { className: 'dem-dot ' + dotClass(types, c) }), typeLabel(types, c));
+      const label = h('span', { className: 'dem-comp-label' }, h('span', { className: 'dem-dot ' + dotClass(types, c) }), typeLabel(types, c), checkDot(check, c.key));
       const rows = [];
       if (!server) {
         rows.push(h('div', { key: 'url', className: 'dem-comp-main' }, label,
@@ -668,7 +719,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
         (c.links || []).length ? h('span', { className: 'dem-acct' }, '运行 ', c.links.map((l) => h('span', { key: l.key, className: 'dem-badge dem-badge-tag', title: l.key }, l.typeLabel + (l.name ? '「' + l.name + '」' : '')))) : null));
       return h('div', { className: 'dem-comp-row' }, c.name ? h('span', { className: 'dem-comp-alias dem-muted' }, '「' + c.name + '」') : null, rows);
     }
-    function EnvCard({ env, types, onOpen, onOpenInApp, onOpenDetail, onEdit, onDeleted, compact: compactMode }) {
+    function EnvCard({ env, types, onOpen, onOpenInApp, onOpenDetail, onEdit, onDeleted, compact: compactMode, check, checking, onCheck }) {
       const [confirm, setConfirm] = useState(false);
       const [error, setError] = useState('');
       const sec = useAccounts(env);
@@ -681,6 +732,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
         h('div', { className: 'dem-envcard-head' },
           h('span', { className: 'dem-envcard-name', title: env.name, role: 'link', tabIndex: 0, onClick: onOpenDetail, onKeyDown: (e) => { if (e.key === 'Enter') onOpenDetail(); } }, env.name),
           h('span', { className: 'dem-badge dem-badge-ver' }, env.version || '—'),
+          check || checking ? h(CheckBadge, { check, checking }) : null,
           h('span', { className: 'dem-grow' })),
         (env.tags || []).length ? h('div', { className: 'dem-envcard-tags' }, env.tags.map((tag) => h('span', { key: tag, className: 'dem-badge dem-badge-tag', title: '标签：' + tag }, tag))) : null,
         h('div', { className: 'dem-envcard-meta' },
@@ -689,13 +741,14 @@ ${under('.dem-checks .dem-check')}{margin:0}
           (env.versionHistory || []).length ? h('span', null, env.versionHistory.length + ' 个历史版本') : null),
         h('div', { className: 'dem-comps' },
           components.length
-            ? components.map((c) => h(ComponentRow, { key: c.key, types, c, sec, onOpen, onOpenInApp }))
+            ? components.map((c) => h(ComponentRow, { key: c.key, types, c, sec, onOpen, onOpenInApp, check }))
             : h('div', { className: 'dem-comp-row' }, h('span', { className: 'dem-muted' }, '尚无内容，点击「编辑」添加'))),
         confirm ? h(ConfirmRow, { text: '确认删除环境「' + env.name + '」？密码将一并删除。', onConfirm: remove, onCancel: () => setConfirm(false) }) : null,
         h('div', { className: 'dem-envcard-foot' },
           h('div', { className: 'dem-row' },
             h('button', { type: 'button', className: 'dem-btn dem-btn-sm', onClick: onOpenDetail }, h(Icon, { name: 'info' }), '详情'),
-            h('button', { type: 'button', className: 'dem-btn dem-btn-sm', onClick: onEdit }, h(Icon, { name: 'edit' }), '编辑')),
+            h('button', { type: 'button', className: 'dem-btn dem-btn-sm', onClick: onEdit }, h(Icon, { name: 'edit' }), '编辑'),
+            onCheck ? h('button', { type: 'button', className: 'dem-btn dem-btn-sm', disabled: !!checking, title: '测试连通性（从本机发起，仅测网络可达）', onClick: onCheck }, h(Icon, { name: 'pulse' }), checking ? '测试中…' : '测试') : null),
           h('div', { className: 'dem-row' },
             error || sec.error ? h('span', { className: 'dem-inline-error', title: error || sec.error }, error || sec.error) : null,
             h('button', { type: 'button', className: 'dem-iconbtn dem-iconbtn-danger', title: '删除环境', 'aria-label': '删除环境', onClick: () => { setError(''); setConfirm(true); } }, h(Icon, { name: 'trash' })))));
@@ -705,8 +758,9 @@ ${under('.dem-checks .dem-check')}{margin:0}
     // 详情
     // ---------------------------------------------------------------------------
     /** 详情里的一个组件：web 类 = 地址 + Web 登录 / 后端账号；server 类 = 主机 / 控制台 / 登录命令 + 系统账号 */
-    function ComponentDetail({ types, c, sec, onOpen, onOpenInApp }) {
+    function ComponentDetail({ types, c, sec, onOpen, onOpenInApp, check }) {
       const server = categoryOf(types, c) === 'server';
+      const result = check && Array.isArray(check.results) ? check.results.find((r) => r.key === c.key) : undefined;
       const name = h('span', { className: 'dem-comp-name' }, h('span', { className: 'dem-dot ' + dotClass(types, c) }), typeLabel(types, c), c.name ? h('span', { className: 'dem-muted' }, '「' + c.name + '」') : null);
       const keyTag = h('span', { className: 'dem-comp-key' }, c.key);
       const accountProps = (kind) => ({ accounts: sec.accounts, revealed: sec.isRevealed(kind, c.key), loading: sec.loading, onToggle: () => sec.toggle(kind, c.key), onCopy: sec.copy, onCopyUsername: (text) => copyText(text) });
@@ -728,6 +782,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
           c.url
             ? urlRow(c.url, '地址')
             : h('div', { className: 'dem-comp-url-row' }, h('span', { className: 'dem-account-label' }, '地址'), h('span', { className: 'dem-comp-missing' }, '未配置地址')),
+          h(CheckLine, { result }),
           c.host ? hostRow(c.host) : null,
           h('div', { className: 'dem-account-grid' },
             h(AccountBlock, { key: 'web', title: 'Web 登录', kind: 'web', plane: c.key, data: c.web, ...accountProps('web') }),
@@ -744,6 +799,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
             row('主机', h('span', { className: 'dem-host' }, host), h(CopyButton, { text: host, title: '复制主机地址' })),
             row('服务', c.service || '')),
           h(AccountBlock, { key: 'server', title: '系统账号', kind: 'server', plane: c.key, data: c.account, ...accountProps('server') })),
+        h(CheckLine, { result }),
         cmd ? h('div', { className: 'dem-comp-url-row', style: { marginTop: 12 } },
           h('span', { className: 'dem-account-label' }, '登录命令'),
           h('div', { className: 'dem-cmd dem-grow' }, h('code', null, cmd)),
@@ -752,7 +808,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
           h('span', { className: 'dem-account-label' }, '运行内容'),
           h('span', { className: 'dem-row dem-grow', style: { flexWrap: 'wrap', gap: 6 } }, links.map((l) => h('span', { key: l.key, className: 'dem-badge dem-badge-tag', title: l.key }, l.typeLabel + (l.name ? '「' + l.name + '」' : ''), h('span', { className: 'dem-id', style: { marginLeft: 6 } }, l.key))))) : null);
     }
-    function EnvDetail({ env, types, onBack, onEdit, onDeleted, onOpen, onOpenInApp }) {
+    function EnvDetail({ env, types, onBack, onEdit, onDeleted, onOpen, onOpenInApp, check, checking, onCheck }) {
       const sec = useAccounts(env);
       const [confirm, setConfirm] = useState(false);
       const [error, setError] = useState('');
@@ -765,8 +821,10 @@ ${under('.dem-checks .dem-check')}{margin:0}
         h('button', { type: 'button', className: 'dem-back', onClick: onBack }, h(Icon, { name: 'back' }), '返回环境列表'),
         h('div', { className: 'dem-detail-head' },
           h('div', { className: 'dem-detail-title' }, h('h2', null, env.name), h('span', { className: 'dem-badge dem-badge-ver' }, env.version || '—'),
+            check || checking ? h(CheckBadge, { check, checking }) : null,
             (env.tags || []).map((tag) => h('span', { key: tag, className: 'dem-badge dem-badge-tag' }, tag))),
           h('div', { className: 'dem-detail-actions' },
+            onCheck ? h('button', { type: 'button', className: 'dem-btn', disabled: !!checking, title: '从本机发起测试，仅表示网络可达，不验证账号密码', onClick: onCheck }, h(Icon, { name: 'pulse' }), checking ? '测试中…' : '测试连通性') : null,
             confirm ? null : h('button', { type: 'button', className: 'dem-btn', onClick: onEdit }, h(Icon, { name: 'edit' }), '编辑'),
             confirm ? null : h('button', { type: 'button', className: 'dem-btn dem-btn-danger', onClick: () => setConfirm(true) }, h(Icon, { name: 'trash' }), '删除'))),
         confirm ? h('div', { style: { marginTop: 8 } }, h(ConfirmRow, { text: '确认删除环境「' + env.name + '」？密码将一并删除。', onConfirm: remove, onCancel: () => setConfirm(false) })) : null,
@@ -779,7 +837,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
         h('section', { className: 'dem-card' },
           h('h3', { className: 'dem-section-title' }, '环境内容'),
           components.length
-            ? components.map((c) => h(ComponentDetail, { key: c.key, types, c, sec, onOpen, onOpenInApp }))
+            ? components.map((c) => h(ComponentDetail, { key: c.key, types, c, sec, onOpen, onOpenInApp, check }))
             : h('div', { className: 'dem-muted' }, '尚无内容，点击「编辑」添加')),
         h('section', { className: 'dem-card' },
           h('h3', { className: 'dem-section-title' }, '版本历史'),
@@ -1241,6 +1299,8 @@ ${under('.dem-checks .dem-check')}{margin:0}
       const [showSettings, setShowSettings] = useState(false);
       const [showTypes, setShowTypes] = useState(false);
       const [deletedTypes, setDeletedTypes] = useState([]);
+      const [checks, setChecks] = useState({}); // 环境 id → 最近一次连通性结果（仅保存在页面内存中）
+      const [checking, setChecking] = useState({}); // 环境 id → 正在测试；__all = 正在测试全部
       const applyList = useCallback((result) => { setEnvs(result.envs); setSettings(result.settings); if (result.types) setTypes(result.types); if (result.deleted) setDeletedTypes(result.deleted); }, []);
       const reload = useCallback(async () => {
         setLoading(true);
@@ -1248,6 +1308,16 @@ ${under('.dem-checks .dem-check')}{margin:0}
         catch (e) { setError(e.message || String(e)); }
         finally { setLoading(false); }
       }, [applyList]);
+      const runCheck = useCallback(async (id) => {
+        const targets = id ? [id] : envs.map((e) => e.id);
+        if (!targets.length) return;
+        setChecking((prev) => { const next = { ...prev }; targets.forEach((key) => { next[key] = true; }); if (!id) next.__all = true; return next; });
+        try {
+          const list = id ? [await checkEnv(id)] : await checkAll();
+          setChecks((prev) => { const next = { ...prev }; list.forEach((item) => { if (item && item.id) next[item.id] = item; }); return next; });
+        } catch (e) { setError('连通性测试失败：' + (e.message || String(e))); }
+        finally { setChecking((prev) => { const next = { ...prev }; targets.forEach((key) => { delete next[key]; }); delete next.__all; return next; }); }
+      }, [envs]);
       useEffect(() => {
         let alive = true;
         fetchEnvs().then((result) => { if (alive) { applyList(result); setError(''); } }, (e) => { if (alive) setError(e.message || String(e)); }).finally(() => { if (alive) setLoading(false); });
@@ -1279,7 +1349,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
         if (current) {
           return h('div', { className: 'dem-page' }, h('div', { className: 'dem-page-inner' },
             view.kind === 'detail'
-              ? h(EnvDetail, { env: current, types, onBack: () => setView({ kind: 'list' }), onEdit: () => setView({ kind: 'edit', id: current.id }), onDeleted: () => { setView({ kind: 'list' }); reload(); }, onOpen: openExternal, onOpenInApp: openInApp })
+              ? h(EnvDetail, { env: current, types, onBack: () => setView({ kind: 'list' }), onEdit: () => setView({ kind: 'edit', id: current.id }), onDeleted: () => { setView({ kind: 'list' }); reload(); }, onOpen: openExternal, onOpenInApp: openInApp, check: checks[current.id], checking: !!checking[current.id], onCheck: () => runCheck(current.id) })
               : h(EnvForm, { initial: current, settings, types, onSaved: async (env) => { await reload(); setView({ kind: 'detail', id: env.id }); }, onCancel: () => setView({ kind: 'detail', id: current.id }) })), dialog);
         }
         if (loading) return h('div', { className: 'dem-page' }, h('div', { className: 'dem-page-inner' }, h('div', { className: 'dem-loading' }, h('div', { className: 'dem-skeleton', style: { width: 160 } }), h('div', { className: 'dem-skeleton dem-skeleton-card' }))));
@@ -1300,7 +1370,8 @@ ${under('.dem-checks .dem-check')}{margin:0}
             h('button', { type: 'button', className: 'dem-btn', disabled: loading, onClick: reload }, h(Icon, { name: 'refresh' }), '刷新'),
             h('button', { type: 'button', className: 'dem-btn dem-btn-primary', onClick: () => setView({ kind: 'new' }) }, h(Icon, { name: 'plus' }), '新建环境'))),
         h('div', { className: 'dem-toolbar' },
-          h(SearchBox, { value: query, onChange: setQuery, placeholder: '搜索名称、地址、主机、账号或标签' })),
+          h(SearchBox, { value: query, onChange: setQuery, placeholder: '搜索名称、地址、主机、账号或标签' }),
+          h('button', { type: 'button', className: 'dem-btn', disabled: !!checking.__all || !envs.length, title: '从本机测试全部环境的网络连通性（不验证账号密码）', onClick: () => runCheck() }, h(Icon, { name: 'pulse' }), checking.__all ? '测试中…' : '测试全部')),
         filters.length ? h(FilterRows, { filters, dims, onChange: setDims }) : null,
         error ? h('div', { className: 'dem-error', role: 'alert' }, '加载失败：', error, ' ', h('button', { type: 'button', className: 'dem-btn dem-btn-sm', onClick: reload }, '重试')) : null,
         loading && !envs.length
@@ -1315,7 +1386,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
               ? h('div', { className: 'dem-empty' }, h('div', { className: 'dem-empty-title' }, '没有匹配的环境'), h('div', null, '换个关键词或标签试试'))
               : h('div', null,
                 h(Stats, { envs: filtered, types }),
-                h('div', { className: 'dem-grid' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload })))),
+                h('div', { className: 'dem-grid' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload, check: checks[env.id], checking: !!checking[env.id], onCheck: () => runCheck(env.id) })))),
         h('div', { className: 'dem-hint' }, '环境由若干「内容」组成：Web 应用 / 系统（管理面、业务面等，类型可在「类型管理」中增删）填地址与账号密码，地址可直接输入 IP:端口；主机填 IP / 域名与系统账号，可复制登录命令，Web 应用可关联「所在主机」。账号规则：Web 账号默认 ' + settings.webUsername + '，后端账号默认 ' + settings.backendUsername + '，主机系统账号默认 ' + settings.serverUsername + '；Web 密码各应用单独设置、互不继承，后端密码 / 主机密码留空时使用「默认账号」中的默认密码。密码保存在 DSH 凭据库中，仅点击「显示」或「复制」时读取。对话中可用 /env 或 env_* 工具查询与修改。')), dialog);
     }
     function EnvPanel({ ctx }) {
@@ -1367,7 +1438,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
     // ---------------------------------------------------------------------------
     return {
       inject: ['slots', 'layout'],
-      __internals: { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, AccountSummary, Stats, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, parseTag, tagDimensions, hasTag, FilterRows, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES },
+      __internals: { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, AccountSummary, Stats, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, parseTag, tagDimensions, hasTag, FilterRows, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, checkEnv, checkAll, overallOf, checkDetail, CheckBadge, CheckLine, checkDot, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES },
       apply(ctx) {
         const effect = (label, fn) => ctx.effect(() => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {}; }, label);
         effect('env-manager: 样式', () => {

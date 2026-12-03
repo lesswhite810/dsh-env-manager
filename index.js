@@ -16,6 +16,9 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { credentialKey } from '@deepseek-ai/dsh-credentials'
 import { z } from 'zod'
+import http from 'node:http'
+import https from 'node:https'
+import net from 'node:net'
 
 export const name = 'env-manager'
 export const inject = ['tools', 'storageDomain', 'credentials']
@@ -736,6 +739,120 @@ export function accountsOf(view) {
 }
 
 // ---------------------------------------------------------------------------
+// 连通性测试：从运行 DSH 的电脑发起，只测网络可达，不验证账号密码
+// ---------------------------------------------------------------------------
+const CHECK_TIMEOUT_MS = 5000
+const PROBE_ERRORS = {
+  ETIMEOUT: '连接超时',
+  ENOTFOUND: '域名无法解析',
+  EAI_AGAIN: '域名解析失败',
+  ECONNREFUSED: '连接被拒绝（端口未开放）',
+  EHOSTUNREACH: '主机不可达',
+  ENETUNREACH: '网络不可达',
+  ECONNRESET: '连接被重置',
+  EPROTO: 'TLS 握手失败',
+}
+const probeMessage = (code, fallback) => (code && PROBE_ERRORS[code]) || fallback || '连接失败'
+
+/** 连接主机端口（默认 SSH 22）：{ state: ok | fail, ms, code?, message? } */
+export function probeHost(host, port = 22, timeoutMs = CHECK_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    const started = Date.now()
+    let done = false
+    let socket
+    const finish = (result) => {
+      if (done) return
+      done = true
+      if (socket) socket.destroy()
+      resolve({ ...result, ms: Date.now() - started })
+    }
+    try {
+      socket = net.connect({ host, port })
+    } catch (error) {
+      return finish({ state: 'fail', code: error?.code ?? 'ECONN', message: probeMessage(error?.code, error?.message) })
+    }
+    socket.setTimeout(timeoutMs, () => finish({ state: 'fail', code: 'ETIMEOUT', message: PROBE_ERRORS.ETIMEOUT }))
+    socket.once('connect', () => finish({ state: 'ok' }))
+    socket.once('error', (error) => finish({ state: 'fail', code: error?.code ?? 'ECONN', message: probeMessage(error?.code, error?.message) }))
+  })
+}
+
+/** 请求 Web 地址：有响应即视为可达（5xx 记为服务报错）；证书不受信任时仍按可达显示并标注 */
+export function probeUrl(url, timeoutMs = CHECK_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    const started = Date.now()
+    let target
+    try {
+      target = new URL(url)
+    } catch {
+      return resolve({ state: 'fail', code: 'EINVALID', message: '地址无效', ms: 0 })
+    }
+    const secure = target.protocol === 'https:'
+    let done = false
+    const finish = (result) => {
+      if (done) return
+      done = true
+      resolve({ ...result, ms: Date.now() - started })
+    }
+    const request = (secure ? https : http).get(
+      target,
+      { rejectUnauthorized: false, timeout: timeoutMs, headers: { 'User-Agent': 'dsh-env-manager' } },
+      (response) => {
+        const status = response.statusCode || 0
+        const cert = secure ? response.socket && response.socket.authorizationError : undefined
+        response.destroy()
+        finish(compact({ state: status >= 500 ? 'error' : 'ok', status, tlsError: cert ? probeMessage(cert, '证书不受信任') : undefined }))
+      },
+    )
+    request.on('timeout', () => {
+      request.destroy()
+      finish({ state: 'fail', code: 'ETIMEOUT', message: PROBE_ERRORS.ETIMEOUT })
+    })
+    request.on('error', (error) => finish({ state: 'fail', code: error?.code ?? 'ECONN', message: probeMessage(error?.code, error?.message) }))
+  })
+}
+
+/** 测试一个环境的全部环境内容；结果只保存在调用方，不写入存储 */
+export async function checkEnv(view) {
+  const items = (view && view.components) || []
+  const results = await Promise.all(
+    items.map(async (c) => {
+      if (c.category === 'server') {
+        if (!c.host) return { key: c.key, category: 'server', state: 'skip', message: '未配置主机地址' }
+        return { key: c.key, category: 'server', target: `${c.host}${c.port ? `:${c.port}` : ''}`, ...(await probeHost(c.host, c.port || 22)) }
+      }
+      if (!c.url) return { key: c.key, category: 'web', state: 'skip', message: '未配置地址' }
+      return { key: c.key, category: 'web', target: c.url, ...(await probeUrl(c.url)) }
+    }),
+  )
+  const count = (state) => results.filter((r) => r.state === state).length
+  return { id: view.id, checkedAt: new Date().toISOString(), results, summary: compact({ ok: count('ok'), error: count('error'), fail: count('fail'), skip: count('skip') }) }
+}
+
+const CHECK_STATE_TEXT = { ok: '可达', error: '服务报错', fail: '不可达', skip: '未测试' }
+
+/** 连通性结果的可读文本（Agent 工具与 /env 命令共用） */
+export function formatCheck(check, view) {
+  const known = new Map(((view && view.components) || []).map((c) => [c.key, c]))
+  const title = (key) => {
+    const c = known.get(key)
+    return c ? `${c.typeLabel}${c.name ? `「${c.name}」` : ''}` : key
+  }
+  const lines = check.results.map((r) => {
+    let detail
+    if (r.state === 'ok') detail = r.category === 'server' ? `SSH 端口可连 · ${r.ms} ms` : `HTTP ${r.status} · ${r.ms} ms${r.tlsError ? `（${r.tlsError}）` : ''}`
+    else if (r.state === 'error') detail = `HTTP ${r.status} · ${r.ms} ms（服务返回错误）`
+    else detail = r.message
+    return `  ${title(r.key)}  ${r.target || '—'}   ${detail}`
+  })
+  const tested = check.summary.ok + check.summary.error + check.summary.fail
+  const overall = tested === 0 ? '没有可测试的内容' : check.summary.fail + check.summary.error === 0 ? '全部可达' : check.summary.ok === 0 ? '全部不可达' : '部分不可达'
+  return [`${view ? `${view.name}（${view.id}）` : check.id}  ${overall}  ${new Date(check.checkedAt).toLocaleTimeString('zh-CN', { hour12: false })}`, ...lines].join('\n')
+}
+
+export { CHECK_STATE_TEXT }
+
+// ---------------------------------------------------------------------------
 // 存储
 // ---------------------------------------------------------------------------
 export function createStore(ctx, types = [...BUILTIN_TYPES], extra = []) {
@@ -1076,6 +1193,8 @@ export function createStore(ctx, types = [...BUILTIN_TYPES], extra = []) {
     list, get, secrets, save, setComponent, removeComponent, remove,
     getSettings, viewSettings, saveSettings,
     saveType, deleteType, restoreType,
+    check: async (rawId) => checkEnv(await get(rawId)),
+    checkAll: async () => Promise.all((await list()).map((env) => checkEnv(env))),
   }
 }
 
@@ -1282,6 +1401,20 @@ function registerTools(ctx, store) {
     presentCall: (args) => ({ card: 'generic', title: `恢复环境内容类型 ${args.key}`, kind: 'other' }),
     async execute(args) {
       return toJson(await store.restoreType(args.key))
+    },
+  })
+
+  register({
+    name: 'env_check',
+    description: '测试环境连通性（从运行 DSH 的电脑发起，只测网络可达，不验证账号密码）：Web 地址发 HTTP 请求看状态码和耗时，主机测 SSH 端口能否连上。省略 id = 测试全部环境。',
+    parameters: { id: { ...ID_PARAM, required: false } },
+    output: textOutput,
+    isConcurrencySafe: () => true,
+    presentCall: (args) => ({ card: 'generic', title: `测试环境连通性 ${args.id || '（全部）'}`, kind: 'other' }),
+    async execute(args) {
+      const views = args.id ? [await store.get(args.id)] : await store.list()
+      const checks = await Promise.all(views.map((env) => checkEnv(env)))
+      return checks.map((check) => formatCheck(check, views.find((env) => env.id === check.id))).join('\n\n')
     },
   })
 
@@ -1522,6 +1655,7 @@ function registerRoutes(ctx, store) {
       if (segments[0] === 'types' && segments.length === 3 && segments[2] === 'restore' && method === 'POST') return ok(await store.restoreType(segments[1]))
       if (segments[0] === 'settings' && segments.length === 1 && method === 'GET') return ok({ settings: await store.viewSettings() })
       if (segments[0] === 'settings' && segments.length === 1 && method === 'POST') return ok({ settings: await store.saveSettings(await readJsonBody(request)) })
+      if (segments[0] === 'check' && segments.length === 1 && method === 'POST') return ok({ checks: await store.checkAll() })
       if (segments[0] !== 'envs') throw new EnvError('env/not-found', `未知接口：${method} ${url.pathname}`, 404)
       if (segments.length === 1 && method === 'GET') {
         const [envs, settings] = await Promise.all([store.list(), store.viewSettings()])
@@ -1533,6 +1667,7 @@ function registerRoutes(ctx, store) {
         return ok({ env, created, settings, types })
       }
       if (segments.length === 3 && segments[2] === 'secrets' && method === 'GET') return ok({ accounts: await store.secrets(segments[1]) })
+      if (segments.length === 3 && segments[2] === 'check' && method === 'POST') return ok(await store.check(segments[1]))
       if (segments.length === 2 && method === 'GET') {
         const [env, settings] = await Promise.all([store.get(segments[1]), store.viewSettings()])
         return ok({ env, settings, types })

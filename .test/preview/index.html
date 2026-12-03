@@ -218,6 +218,21 @@
   // 有状态的 mock：POST 新建/修改、DELETE 删除、设置修改都会反映到数据，便于验证交互闭环
   window.__preview.external = [];
   window.open = (url, name, features) => { window.__preview.external.push({ url: String(url), name, features }); return null; };
+  /** 模拟连通性结果：prod 的业务面超时、demo 的主机不可达，其余可达 */
+  function fakeCheck(id) {
+    const meta = META.find((e) => e.id === id);
+    const results = (meta ? meta.components : []).map((c) => {
+      const category = (TYPES.find((t) => t.key === c.type) || {}).category || 'web';
+      const bad = (id === 'prod' && c.key === 'business') || (id === 'demo' && category === 'server');
+      const base = { key: c.key, category };
+      const down = { state: 'fail', code: 'ETIMEOUT', message: '连接超时', ms: 5000 };
+      if (category === 'server') return { ...base, target: c.host + (c.port ? ':' + c.port : ''), ...(bad ? down : { state: 'ok', ms: 3 + c.key.length }) };
+      if (!c.url) return { ...base, state: 'skip', message: '未配置地址' };
+      return { ...base, target: c.url, ...(bad ? down : { state: 'ok', status: 200, ms: 12 + c.key.length }) };
+    });
+    const count = (state) => results.filter((r) => r.state === state).length;
+    return { id, checkedAt: new Date().toISOString(), results, summary: { ok: count('ok'), error: count('error'), fail: count('fail'), skip: count('skip') } };
+  }
   window.fetch = async (url, init) => {
     const method = (init && init.method) || 'GET';
     window.__preview.calls.push({ method, url: String(url), body: init && init.body ? String(init.body).slice(0, 600) : undefined });
@@ -227,6 +242,9 @@
     const fail = (pair) => reply(pair[0], pair[1]);
     const u = String(url);
     if (u.endsWith('/types')) return ok({ types: TYPES, deleted: DELETED.slice() });
+    const ck = /^\/api\/env-manager\/envs\/([^/]+)\/check$/.exec(u);
+    if (ck && method === 'POST') return ok(fakeCheck(decodeURIComponent(ck[1])));
+    if (u === '/api/env-manager/check' && method === 'POST') return ok({ checks: META.map((e) => fakeCheck(e.id)) });
     // 类型管理：新增 / 修改 / 删除（与 index.js createStore.saveType / deleteType 语义一致）
     const tm = /^\/api\/env-manager\/types\/([^/]+)$/.exec(u);
     if (tm) {

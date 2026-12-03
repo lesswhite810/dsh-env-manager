@@ -41,18 +41,18 @@ const ctx = {
   },
 }
 const exec = { agent: undefined, signal: undefined }
-const TOOL_NAMES = ['env_list', 'env_get', 'env_save', 'env_component_set', 'env_component_remove', 'env_types', 'env_type_set', 'env_type_delete', 'env_settings', 'env_delete', 'env_open', 'env_type_restore']
+const TOOL_NAMES = ['env_list', 'env_get', 'env_save', 'env_component_set', 'env_component_remove', 'env_types', 'env_type_set', 'env_type_delete', 'env_settings', 'env_delete', 'env_open', 'env_type_restore', 'env_check']
 
 assert.equal(name, 'env-manager')
 assert.deepEqual(inject, ['tools', 'storageDomain', 'credentials'])
 apply(ctx, { extraTypes: [{ key: 'bastion', label: '堡垒机', category: 'server' }] })
-assert.equal(tools.size, 12, 'twelve tools registered')
+assert.equal(tools.size, 13, 'thirteen tools registered')
 for (const tool of TOOL_NAMES) assert.ok(tools.has(tool), tool)
 assert.ok(commands.has('env'))
 assert.equal(routes.length, 1)
 assert.equal(routes[0].path, '/api/env-manager')
 assert.equal(routes[0].kind, 'prefix')
-console.log('✓ apply registers 12 tools, /env command, prefix route')
+console.log('✓ apply registers 13 tools, /env command, prefix route')
 
 // ---- HTTP helpers ----
 async function call(method, url, body, headers = {}) {
@@ -399,8 +399,48 @@ r = await call('DELETE', '/api/env-manager/envs/test'); assert.equal(r.status, 4
 out = JSON.parse(await run('env_delete', { id: 'bare' })); assert.deepEqual(out, { deleted: 'bare' })
 console.log('✓ DELETE /envs/:id removes record + credentials')
 
+// ---- connectivity (local HTTP server stands in for a reachable Web app / open port) ----
+{
+  const http = await import('node:http')
+  const srv = http.createServer((req, res) => { res.writeHead(req.url === '/err' ? 502 : 200); res.end('ok') })
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+  const port = srv.address().port
+  envsTable.put('probe', { id: 'probe', name: '探测', version: '', tags: [], createdAt: '2026-12-03T00:00:00.000Z', updatedAt: '2026-12-03T00:00:00.000Z', history: [], components: [
+    { key: 'business', type: 'business', url: `http://127.0.0.1:${port}/ok` },
+    { key: 'console', type: 'console', url: `http://127.0.0.1:${port}/err` },
+    { key: 'server', type: 'server', host: '127.0.0.1', port },
+    { key: 'tenant', type: 'tenant' },
+  ] })
+  r = await call('POST', '/api/env-manager/envs/probe/check')
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  const check = r.body.result
+  assert.equal(check.id, 'probe'); assert.ok(Date.now() - Date.parse(check.checkedAt) < 10000, 'checkedAt is now')
+  assert.deepEqual(check.results.map((x) => [x.key, x.state, x.status, x.target]), [
+    ['business', 'ok', 200, `http://127.0.0.1:${port}/ok`],
+    ['console', 'error', 502, `http://127.0.0.1:${port}/err`],
+    ['server', 'ok', undefined, `127.0.0.1:${port}`],
+    ['tenant', 'skip', undefined, undefined],
+  ])
+  assert.ok(check.results.slice(0, 3).every((x) => typeof x.ms === 'number'), 'latency recorded')
+  assert.deepEqual(check.summary, { ok: 2, error: 1, fail: 0, skip: 1 }, 'every state is counted, including zeros')
+  r = await call('POST', '/api/env-manager/envs/nope/check'); assert.equal(r.status, 404); assert.equal(r.body.code, 'env/not-found')
+  r = await call('POST', '/api/env-manager/check')
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  assert.deepEqual(r.body.result.checks.map((x) => x.id).sort(), ['dns', 'ghost', 'legacy', 'my-dev', 'probe', 'relaxed'], 'all envs checked in one call')
+  const text = await run('env_check', { id: 'probe' })
+  assert.match(text, /^探测（probe）  部分不可达  \d{2}:\d{2}:\d{2}\n/)
+  assert.match(text, new RegExp(`业务面  http://127\\.0\\.0\\.1:${port}/ok   HTTP 200 · \\d+ ms`))
+  assert.match(text, new RegExp(`Web 控制台  http://127\\.0\\.0\\.1:${port}/err   HTTP 502 · \\d+ ms（服务返回错误）`))
+  assert.match(text, /主机  127\.0\.0\.1:\d+   SSH 端口可连 · \d+ ms/)
+  assert.match(text, /租户面  —   未配置地址/)
+  assert.equal(typeof await run('env_check', {}), 'string', 'env_check without id checks every env')
+  assert.deepEqual(JSON.parse(JSON.stringify(tools.get('env_check').presentCall({ id: 'probe' }))).title, '测试环境连通性 probe')
+  await new Promise((resolve) => srv.close(resolve))
+}
+console.log('✓ connectivity: POST /envs/:id/check, POST /check, env_check tool')
+
 // builtin 主机: deletable once unused (tombstone row), restorable
-for (const id of ['my-dev', 'ghost', 'legacy', 'dns', 'relaxed']) { r = await call('DELETE', `/api/env-manager/envs/${id}`); assert.equal(r.status, 200, id) }
+for (const id of ['my-dev', 'ghost', 'legacy', 'dns', 'relaxed', 'probe']) { r = await call('DELETE', `/api/env-manager/envs/${id}`); assert.equal(r.status, 200, id) }
 r = await call('DELETE', '/api/env-manager/types/server'); assert.equal(r.status, 200, JSON.stringify(r.body))
 assert.equal(r.body.result.types.some((t) => t.key === 'server'), false)
 assert.deepEqual(r.body.result.deleted, [{ key: 'server', label: '主机', category: 'server' }])

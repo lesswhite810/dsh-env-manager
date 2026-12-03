@@ -52,6 +52,7 @@
 - **详情**：每个内容一段：Web 应用 = 地址与打开按钮、所在主机及其登录命令、Web 登录 / 后端账号；主机 = 主机地址、服务说明、系统账号、登录命令、运行内容；可显示、复制密码；版本历史；备注；删除（二次确认）。
 - **编辑**：环境信息 + 内容列表（每项类型下拉、字段、删除），「添加内容」。新建时默认带一个「主机」内容（没有主机类类型时为空），可改成其他类型（字段随之切换，别名保留）；Web 应用的地址由「协议」下拉 + 地址输入框组成，「所在主机」下拉列出同环境里的主机类内容；必填项随类型配置变化并以 `*` 标记（编辑时已保存的密码不强制重填）。
 - **类型管理**：右上按钮，增删改类型与必填项、恢复已删除的内置类型（见上文）。
+- **连通性测试**（手工触发）：列表页「测试全部」测试所有环境，卡片上的「测试」只测该环境，详情页「测试连通性」同。测试后卡片标题旁显示「全部可达 / 部分不可达 / 全部不可达」，每个内容行首的圆点表示该项结果（绿 = 可达，橙 = 服务返回错误，红 = 不可达）；详情页每个内容下有一行「连通性」明细。测试从运行 DSH 的机器发起：Web 地址 = HTTP GET（超时 5 秒，状态码 ≥ 500 记为服务返回错误，自签名证书按可达并标注）；主机 = 连接 SSH 端口。不使用账号密码，结果只保留在当前页面。
 - **右侧栏页签**：紧凑卡片，可跳转整页。
 - 主题：全部颜色来自 DSH `--dsw-*` 变量并按 WCAG AA 做了对比度校正，浅色 / 深色主题均已验证。
 
@@ -65,18 +66,19 @@
 | `env_component_set` | `id`、`key?`、`type?`、`name?`、`url?`、`hostKey?`、`host?`、`port?`、`service?`、`webUsername?`、`webPassword?`、`backendUsername?`、`backendPassword?`、`serverUsername?`、`serverPassword?` | 带 `key` 修改，否则新增；`url` 自动补全 `http://` |
 | `env_component_remove` | `id`、`key` | 删除内容（连同其密码） |
 | `env_types` | — | 列出内容类型（含必填项）与已删除的内置类型 |
-| `env_type_set` | `key`、`label?`、`category?`（`web` / `server`）、`requireUrl?`、`requireWebUsername?`、`requireWebPassword?`、`requireBackendUsername?`、`requireBackendPassword?`、`requirePort?`、`requireAccess?`、`requireService?`、`requireServerUsername?`、`requireServerPassword?` | 新增 / 修改类型；省略的项保持不变 |
+| `env_type_set` | `key`、`label?`、`category?`（`web` / `server`）、`requireUrl?`、`requireWebUsername?`、`requireWebPassword?`、`requireBackendUsername?`、`requireBackendPassword?`、`requirePort?`、`requireService?`、`requireServerUsername?`、`requireServerPassword?` | 新增 / 修改类型；省略的项保持不变 |
 | `env_type_delete` | `key` | 删除类型（仍被使用时拒绝；内置的「主机」也可删除） |
 | `env_type_restore` | `key` | 恢复已删除的内置类型 |
 | `env_settings` | `webUsername?`、`backendUsername?`、`serverUsername?`、`backendPassword?`、`serverPassword?` | 无参 = 查看；空字符串 = 清除 / 恢复内置默认 |
 | `env_open` | `id`、`component?`（key 或类型） | 返回链接与登录命令的 Markdown |
+| `env_check` | `id?` | 连通性测试：每个内容的可达状态、状态码与耗时（Markdown）；省略 `id` 测试全部环境 |
 | `env_delete` | `id` | 删除环境及其密码 |
 
 斜杠命令：`/env`（列表）、`/env <id>`（详情）、`/env <id> --reveal`（含明文密码）。
 
 ## HTTP 接口（面板使用）
 
-`/api/env-manager`：`GET /types`（含已删除的内置类型）、`POST|DELETE /types/:key`、`POST /types/:key/restore`；`GET|POST /settings`；`GET /envs`、`POST /envs`；`GET|POST|DELETE /envs/:id`；`GET /envs/:id/secrets`。响应统一 `{ ok, result | code, error }`。鉴权：新版 DSH 走 `connection.requestRejection`；旧版回退为本机回环地址 + 同源围栏。
+`/api/env-manager`：`GET /types`（含已删除的内置类型）、`POST|DELETE /types/:key`、`POST /types/:key/restore`；`GET|POST /settings`；`GET /envs`、`POST /envs`；`GET|POST|DELETE /envs/:id`；`GET /envs/:id/secrets`；`POST /envs/:id/check`（测试一个环境 → `{ id, checkedAt, results: [{ key, category, target, state: ok | error | fail | skip, ms, status?, code?, message?, tlsError? }], summary: { ok, error, fail, skip } }`）、`POST /check`（测试全部 → `{ checks: [...] }`）。响应统一 `{ ok, result | code, error }`。鉴权：新版 DSH 走 `connection.requestRejection`；旧版回退为本机回环地址 + 同源围栏。
 
 ## 存储
 
