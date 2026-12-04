@@ -647,6 +647,13 @@ assert.equal(line(undefined), ''); assert.equal(line({ state: 'skip', message: '
 assert.match(line({ state: 'ok', category: 'web', status: 200, ms: 5 }), /连通性\s+HTTP 200 · 5 ms/)
 assert.match(line({ state: 'fail', category: 'server', message: '连接超时' }), /连通性\s+连接超时/)
 assert.match(renderToString(h(ci.CheckLine, { result: { state: 'error', status: 502, ms: 9 } })), /dem-check-warn/)
+// 回归：复选框标签不得复用连通性徽标的类名 dem-check（同名规则曾覆盖状态颜色，卡片与详情里的文字 / 圆点全部变灰）
+assert.equal((ci.CSS.match(/\.dem-check\{/g) || []).length, 1, 'exactly one base .dem-check rule (connectivity badge)')
+assert.doesNotMatch(ci.CSS, /\.dem-check\{[^}]*cursor:pointer/, 'no checkbox-label rule overrides the badge styles')
+assert.match(ci.CSS, /\.dem-check-ok,\.dem-check-dot-ok\{color:var\(--dem-ok-text\)\}/, 'badge text and card dot share the state colours')
+const formWithSecrets = renderToString(h(EnvForm, { initial: ENV, settings: SETTINGS, types: TYPES, onSaved: noop, onCancel: noop }))
+assert.match(formWithSecrets, /<label class="dem-check-option">/, 'password-clear checkboxes use dem-check-option')
+assert.doesNotMatch(formWithSecrets, /<label class="dem-check">/, 'no checkbox label reuses dem-check')
 const cardPlain = renderToString(h(EnvCard, { env: ENV, types: TYPES, onOpen: noop, onOpenInApp: noop, onOpenDetail: noop, onEdit: noop, onDeleted: noop }))
 assert.equal(cardPlain.includes('测试'), false, 'without onCheck the card has no test button or badge')
 const cardChecked = renderToString(h(EnvCard, { env: ENV, types: TYPES, onOpen: noop, onOpenInApp: noop, onOpenDetail: noop, onEdit: noop, onDeleted: noop, check: CHECK_FIXTURE('dev'), onCheck: noop }))

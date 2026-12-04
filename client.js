@@ -117,7 +117,7 @@ ${SCOPE}{
   --dem-warn:var(--dsw-alias-state-warn-primary,#f59e0b);
   --dem-warn-soft:var(--dsw-alias-state-warn-tertiary,#fef3c7);
   --dem-warn-text:color-mix(in srgb,var(--dsw-alias-state-warn-label,#d97706) 70%,var(--dsw-alias-label-primary,#0f1115));
-  --dem-ok-text:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 70%,var(--dsw-alias-label-primary,#0f1115));
+  --dem-ok-text:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 60%,var(--dsw-alias-label-primary,#0f1115));
   --dem-input:var(--dsw-specific-input-major,#fff);
   --dem-tag:var(--dsw-alias-markdown-tag,#f1f3f5);
   --dem-skeleton:var(--dsw-alias-bg-skeleton,rgba(0,0,0,.04));
@@ -288,7 +288,7 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-account-row{display:grid;grid-template-columns:36px minmax(0,1fr);align-items:center;gap:8px;font-size:13px;min-height:22px}
 .dem-account-label{color:var(--dem-text-3);font-size:12px}
 .dem-check{display:inline-flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap}
-.dem-check-dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto;background:var(--dem-text-3);display:inline-block}
+.dem-check-dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto;background:currentColor;display:inline-block}
 .dem-check-ok,.dem-check-dot-ok{color:var(--dem-ok-text)}.dem-check-dot-ok{background:var(--dem-ok-text)}
 .dem-check-warn,.dem-check-dot-warn{color:var(--dem-warn-text)}.dem-check-dot-warn{background:var(--dem-warn-text)}
 .dem-check-fail,.dem-check-dot-fail{color:var(--dem-danger)}.dem-check-dot-fail{background:var(--dem-danger)}
@@ -321,8 +321,8 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-input:focus{border-color:var(--dem-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--dem-accent) 22%,transparent)}
 .dem-input:disabled{color:var(--dem-text-3);background:var(--dem-tag);cursor:not-allowed}
 textarea.dem-input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;line-height:1.5}
-.dem-check{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dem-text-2);cursor:pointer;margin-top:2px}
-.dem-check input{margin:0;accent-color:var(--dem-accent)}
+.dem-check-option{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dem-text-2);cursor:pointer;margin-top:2px}
+.dem-check-option input{margin:0;accent-color:var(--dem-accent)}
 .dem-form-section{grid-column:1 / -1;display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--dem-text-2);margin-top:6px;padding-top:12px;border-top:1px solid var(--dem-border-soft)}
 .dem-form-section:first-child{margin-top:0;padding-top:0;border-top:0}
 .dem-form-section .dem-badge{font-weight:500}
@@ -360,7 +360,7 @@ ${under('.dem-type-flags')}{display:flex;flex-wrap:wrap;gap:4px;align-items:cent
 ${under('.dem-type-actions')}{display:flex;gap:4px;flex-shrink:0}
 ${under('.dem-type-editor')}{border-top:1px solid var(--dem-border-soft);padding-top:12px;margin-top:4px}
 ${under('.dem-checks')}{display:flex;flex-wrap:wrap;gap:6px 14px;padding:6px 0}
-${under('.dem-checks .dem-check')}{margin:0}
+${under('.dem-checks .dem-check-option')}{margin:0}
 
 /* 右侧栏面板 / 标题栏按钮 */
 .dem-panel{height:100%;overflow:auto;padding:12px;background:var(--dem-bg)}
@@ -969,12 +969,12 @@ ${under('.dem-checks .dem-check')}{margin:0}
           h('input', { className: 'dem-input', value: item.webUsername, onChange: setItem('webUsername'), placeholder: settings.webUsername, autoComplete: 'off', spellCheck: false })));
         rows.push(h(Field, { key: k('wp'), label: 'Web 密码', required: need(req.webPassword) && !(item.hasWeb && !isNew), hint: isNew ? (req.webPassword ? undefined : '可选') : (item.hasWeb ? '已设置，留空保持不变' : (req.webPassword ? undefined : '可选')) },
           h('input', { className: 'dem-input', type: 'password', value: item.webPassword, onChange: setItem('webPassword'), placeholder: isNew ? (req.webPassword ? '必填' : '可选') : '留空保持不变', required: need(req.webPassword) && !(item.hasWeb && !isNew), autoComplete: 'new-password' }),
-          !isNew && item.hasWeb ? h('label', { className: 'dem-check' }, h('input', { type: 'checkbox', checked: !!item.clearWeb, disabled: !!item.webPassword, onChange: setItem('clearWeb') }), '清除自设密码') : null));
+          !isNew && item.hasWeb ? h('label', { className: 'dem-check-option' }, h('input', { type: 'checkbox', checked: !!item.clearWeb, disabled: !!item.webPassword, onChange: setItem('clearWeb') }), '清除自设密码') : null));
         rows.push(h(Field, { key: k('bu'), label: '后端账号', hint: '默认 ' + settings.backendUsername },
           h('input', { className: 'dem-input', value: item.backendUsername, onChange: setItem('backendUsername'), placeholder: settings.backendUsername, autoComplete: 'off', spellCheck: false })));
         rows.push(h(Field, { key: k('bp'), label: '后端密码', required: need(req.backendPassword) && !backendFallback && !(item.hasBackend && !isNew), hint: isNew ? (backendFallback ? '留空则使用默认后端密码' : undefined) : '留空保持不变' },
           h('input', { className: 'dem-input', type: 'password', value: item.backendPassword, onChange: setItem('backendPassword'), placeholder: isNew ? (backendFallback ? '留空则使用默认后端密码' : '必填') : '留空保持不变', required: need(req.backendPassword) && !backendFallback && !(item.hasBackend && !isNew), autoComplete: 'new-password' }),
-          !isNew && item.hasBackend ? h('label', { className: 'dem-check' }, h('input', { type: 'checkbox', checked: !!item.clearBackend, disabled: !!item.backendPassword, onChange: setItem('clearBackend') }), '清除自设密码，恢复默认') : null));
+          !isNew && item.hasBackend ? h('label', { className: 'dem-check-option' }, h('input', { type: 'checkbox', checked: !!item.clearBackend, disabled: !!item.backendPassword, onChange: setItem('clearBackend') }), '清除自设密码，恢复默认') : null));
       } else {
         rows.push(h(Field, { key: k('host'), label: '主机地址', required: true, hint: 'IP 或域名，可带端口' },
           h('input', { className: 'dem-input', value: item.host, onChange: setItem('host'), placeholder: '192.168.1.53 / dns.internal.example.com', required: true, spellCheck: false })));
@@ -984,7 +984,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
           h('input', { className: 'dem-input', value: item.serverUsername, onChange: setItem('serverUsername'), placeholder: settings.serverUsername, autoComplete: 'off', spellCheck: false })));
         rows.push(h(Field, { key: k('pass'), label: '密码', required: need(req.serverPassword) && !settings.hasDefaultServerPassword && !(item.hasServer && !isNew), hint: isNew ? (settings.hasDefaultServerPassword ? '留空则使用默认主机密码' : (req.serverPassword ? undefined : '可选')) : '留空保持不变' },
           h('input', { className: 'dem-input', type: 'password', value: item.serverPassword, onChange: setItem('serverPassword'), placeholder: isNew ? (settings.hasDefaultServerPassword ? '留空则使用默认主机密码' : (req.serverPassword ? '必填' : '可选')) : '留空保持不变', required: need(req.serverPassword) && !settings.hasDefaultServerPassword && !(item.hasServer && !isNew), autoComplete: 'new-password' }),
-          !isNew && item.hasServer ? h('label', { className: 'dem-check' }, h('input', { type: 'checkbox', checked: !!item.clearServer, disabled: !!item.serverPassword, onChange: setItem('clearServer') }), '清除自设密码，恢复默认') : null));
+          !isNew && item.hasServer ? h('label', { className: 'dem-check-option' }, h('input', { type: 'checkbox', checked: !!item.clearServer, disabled: !!item.serverPassword, onChange: setItem('clearServer') }), '清除自设密码，恢复默认') : null));
         rows.push(h(Field, { key: k('service'), label: '服务说明', required: need(req.service), span: 2 },
           h('input', { className: 'dem-input', value: item.service, onChange: setItem('service'), placeholder: '例如 DNS / DHCP', required: need(req.service) })));
       }
@@ -1123,13 +1123,13 @@ ${under('.dem-checks .dem-check')}{margin:0}
               h('input', { className: 'dem-input', value: form.backendUsername, onChange: set('backendUsername'), placeholder: DEFAULT_SETTINGS.backendUsername, autoComplete: 'off', spellCheck: false })),
             h(Field, { label: '默认后端密码', hint: settings.hasDefaultBackendPassword ? '已设置；留空保持不变' : '未设置；后端密码需在各个 Web 应用中单独填写', span: true },
               h('input', { className: 'dem-input', type: 'password', value: form.backendPassword, onChange: set('backendPassword'), placeholder: settings.hasDefaultBackendPassword ? '留空保持不变' : '可选', autoComplete: 'new-password' }),
-              settings.hasDefaultBackendPassword ? h('label', { className: 'dem-check' }, h('input', { type: 'checkbox', checked: form.clearDefault, disabled: !!form.backendPassword, onChange: set('clearDefault') }), '清除默认后端密码') : null),
+              settings.hasDefaultBackendPassword ? h('label', { className: 'dem-check-option' }, h('input', { type: 'checkbox', checked: form.clearDefault, disabled: !!form.backendPassword, onChange: set('clearDefault') }), '清除默认后端密码') : null),
             h('div', { className: 'dem-form-section' }, '主机'),
             h(Field, { label: '默认主机账号', hint: '留空恢复 root' },
               h('input', { className: 'dem-input', value: form.serverUsername, onChange: set('serverUsername'), placeholder: DEFAULT_SETTINGS.serverUsername, autoComplete: 'off', spellCheck: false })),
             h(Field, { label: '默认主机密码', hint: settings.hasDefaultServerPassword ? '已设置；留空保持不变' : '未设置；主机密码留空即为未设置', span: true },
               h('input', { className: 'dem-input', type: 'password', value: form.serverPassword, onChange: set('serverPassword'), placeholder: settings.hasDefaultServerPassword ? '留空保持不变' : '可选', autoComplete: 'new-password' }),
-              settings.hasDefaultServerPassword ? h('label', { className: 'dem-check' }, h('input', { type: 'checkbox', checked: form.clearServerDefault, disabled: !!form.serverPassword, onChange: set('clearServerDefault') }), '清除默认主机密码') : null)),
+              settings.hasDefaultServerPassword ? h('label', { className: 'dem-check-option' }, h('input', { type: 'checkbox', checked: form.clearServerDefault, disabled: !!form.serverPassword, onChange: set('clearServerDefault') }), '清除默认主机密码') : null)),
           h('div', { className: 'dem-hint' }, '未单独设置账号的环境内容使用以上默认值；各内容仍可在编辑时覆盖。'),
           h('div', { className: 'dem-form-actions' },
             h('button', { type: 'button', className: 'dem-btn', disabled: busy, onClick: onClose }, '取消'),
@@ -1221,7 +1221,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
               h(Field, { label: '类别', required: true, hint: isNewType ? 'Web 应用 / 系统：地址 + Web / 后端账号；主机：IP / 域名 + 系统账号' : '创建后不可修改' },
                 h('select', { className: 'dem-input', value: form.category, onChange: setCategory, disabled: !isNewType }, h('option', { value: 'web' }, 'Web 应用 / 系统'), h('option', { value: 'server' }, '主机'))),
               h(Field, { label: '必填项', span: true, hint: '密码：必须设置（默认密码也算）；账号：必须显式填写（默认账号不算）' },
-                h('div', { className: 'dem-checks' }, TYPE_FIELDS[form.category].map((field) => h('label', { key: field, className: 'dem-check' },
+                h('div', { className: 'dem-checks' }, TYPE_FIELDS[form.category].map((field) => h('label', { key: field, className: 'dem-check-option' },
                   h('input', { type: 'checkbox', checked: field === 'host' ? true : !!form.required[field], disabled: field === 'host', onChange: toggle(field) }),
                   FIELD_LABELS[field], field === 'host' ? '（固定）' : null))))),
             h('div', { className: 'dem-form-actions' },
