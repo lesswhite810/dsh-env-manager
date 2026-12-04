@@ -218,20 +218,22 @@
   // 有状态的 mock：POST 新建/修改、DELETE 删除、设置修改都会反映到数据，便于验证交互闭环
   window.__preview.external = [];
   window.open = (url, name, features) => { window.__preview.external.push({ url: String(url), name, features }); return null; };
-  /** 模拟连通性结果：prod 的业务面超时、demo 的主机不可达，其余可达 */
+  /** 模拟连通性结果：prod 的业务面超时、demo 的主机不可达、dev 的管理面证书为自签名，其余可达 */
   function fakeCheck(id) {
     const meta = META.find((e) => e.id === id);
     const results = (meta ? meta.components : []).map((c) => {
       const category = (TYPES.find((t) => t.key === c.type) || {}).category || 'web';
       const bad = (id === 'prod' && c.key === 'business') || (id === 'demo' && category === 'server');
+      const warn = id === 'dev' && c.key === 'admin';
       const base = { key: c.key, category };
       const down = { state: 'fail', code: 'ETIMEOUT', message: '连接超时', ms: 5000 };
       if (category === 'server') return { ...base, target: c.host + (c.port ? ':' + c.port : ''), ...(bad ? down : { state: 'ok', ms: 3 + c.key.length }) };
       if (!c.url) return { ...base, state: 'skip', message: '未配置地址' };
+      if (warn) return { ...base, target: c.url, state: 'warn', status: 200, ms: 21, tlsError: '证书为自签名' };
       return { ...base, target: c.url, ...(bad ? down : { state: 'ok', status: 200, ms: 12 + c.key.length }) };
     });
     const count = (state) => results.filter((r) => r.state === state).length;
-    return { id, checkedAt: new Date().toISOString(), results, summary: { ok: count('ok'), error: count('error'), fail: count('fail'), skip: count('skip') } };
+    return { id, checkedAt: new Date().toISOString(), results, summary: { ok: count('ok'), warn: count('warn'), error: count('error'), fail: count('fail'), skip: count('skip') } };
   }
   window.fetch = async (url, init) => {
     const method = (init && init.method) || 'GET';

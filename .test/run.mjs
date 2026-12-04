@@ -4,6 +4,7 @@ import {
   slugifyId, compact, normalizeHost, normalizeWebUrl, computeComponents, migrateEnv, upgradeComponents, computeNextEnv, normalizeSecrets, computeNextSecrets,
   resolveAccounts, serverLoginCommand, viewOf, accountsOf, resolveTypes, normalizeRequired, assertRequiredPasswords, planTypeUpgrade, deletedBuiltinTypes,
   envSchema, settingsSchema, typeSchema, EnvError, envDomain, API_PREFIX, DEFAULT_SETTINGS, DEFAULT_REQUIRED, BUILTIN_TYPES, FORMER_BUILTIN_TYPES, DEFAULT_COMPONENT,
+  describeCertError, probeUrl, formatCheck,
 } from '../index.js'
 
 const NOW = '2026-12-01T07:00:00.000Z'
@@ -427,5 +428,24 @@ assert.equal(normalizeWebUrl('mailto:a@b.c'), 'mailto:a@b.c')
 assert.ok(envDomain.tables.envs.valueSchema && envDomain.tables.settings.valueSchema && envDomain.tables.types.valueSchema)
 envDomain.tables.envs.valueSchema.parse({ id: 'legacy', kind: 'server', host: '1.2.3.4' }, 'stored records are lenient and migrated on read')
 console.log('✓ schema/domain')
+
+// certificate / connectivity text
+assert.equal(describeCertError('DEPTH_ZERO_SELF_SIGNED_CERT'), '证书为自签名')
+assert.equal(describeCertError('SELF_SIGNED_CERT_IN_CHAIN'), '证书为自签名')
+assert.equal(describeCertError('CERT_HAS_EXPIRED'), '证书已过期')
+assert.equal(describeCertError('ERR_TLS_CERT_ALTNAME_INVALID'), '证书与地址域名不匹配')
+assert.equal(describeCertError('UNABLE_TO_VERIFY_LEAF_SIGNATURE'), '证书链不受信任')
+assert.equal(describeCertError('SOMETHING_ELSE'), '证书不受信任')
+assert.equal(describeCertError(undefined), '证书不受信任')
+assert.deepEqual(await probeUrl('not a url'), { state: 'fail', code: 'EINVALID', message: '地址无效', ms: 0 })
+const warnView = { id: 'w', name: '证书环境', components: [{ key: 'a', typeLabel: '业务面', category: 'web', url: 'https://a.example.com/' }, { key: 'b', typeLabel: '主机', category: 'server', host: '1.2.3.4' }] }
+const warnCheck = { id: 'w', checkedAt: NOW, results: [{ key: 'a', category: 'web', target: 'https://a.example.com/', state: 'warn', status: 200, ms: 5, tlsError: '证书已过期' }, { key: 'b', category: 'server', target: '1.2.3.4', state: 'fail', code: 'EACCES', message: '连接被本机拒绝（防火墙或安全软件禁止 DeepSeek Harness 访问该地址或端口）', ms: 0 }], summary: { ok: 0, warn: 1, error: 0, fail: 1, skip: 0 } }
+const warnText = formatCheck(warnCheck, warnView)
+assert.match(warnText, /^证书环境（w）  部分不可达  /)
+assert.match(warnText, /业务面  https:\/\/a\.example\.com\/   HTTP 200 · 5 ms（证书已过期）/)
+assert.match(warnText, /主机  1\.2\.3\.4   连接被本机拒绝（防火墙或安全软件禁止 DeepSeek Harness 访问该地址或端口）/)
+assert.match(formatCheck({ ...warnCheck, summary: { ok: 0, warn: 1, error: 0, fail: 0, skip: 0 } }, warnView), /^证书环境（w）  可达，证书有提醒  /)
+assert.match(formatCheck({ ...warnCheck, summary: { ok: 0, warn: 0, error: 0, fail: 2, skip: 0 } }, warnView), /^证书环境（w）  全部不可达  /)
+console.log('✓ connectivity text')
 
 console.log('\nALL TESTS PASSED')

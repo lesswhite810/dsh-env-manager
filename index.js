@@ -19,6 +19,8 @@ import { z } from 'zod'
 import http from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
+import tls from 'node:tls'
+import crypto from 'node:crypto'
 
 export const name = 'env-manager'
 export const inject = ['tools', 'storageDomain', 'credentials']
@@ -750,9 +752,32 @@ const PROBE_ERRORS = {
   EHOSTUNREACH: '主机不可达',
   ENETUNREACH: '网络不可达',
   ECONNRESET: '连接被重置',
-  EPROTO: 'TLS 握手失败',
+  ECONNABORTED: '连接被中断',
+  EPIPE: '连接被中断',
+  EACCES: '连接被本机拒绝（防火墙或安全软件禁止 DeepSeek Harness 访问该地址或端口）',
+  EPERM: '连接被本机拒绝（防火墙或安全软件禁止 DeepSeek Harness 访问该地址或端口）',
+  EADDRNOTAVAIL: '地址无效',
+  EPROTO: 'TLS 握手失败（对方可能不是 HTTPS 服务，或不支持当前 TLS 版本）',
+  ERR_TLS_HANDSHAKE_TIMEOUT: 'TLS 握手超时',
 }
-const probeMessage = (code, fallback) => (code && PROBE_ERRORS[code]) || fallback || '连接失败'
+/** 把系统 / TLS 的错误码翻译成可读原因；没有登记的错误码按类别归类 */
+const probeMessage = (code, fallback) => {
+  if (!code) return fallback || '连接失败'
+  if (PROBE_ERRORS[code]) return PROBE_ERRORS[code]
+  if (code.startsWith('HPE_')) return '对方返回的内容不是 HTTP 响应（该端口可能不是 Web 服务）'
+  if (code.startsWith('ERR_TLS_') || code.startsWith('CERT_') || code === 'EPROTO') return PROBE_ERRORS.EPROTO
+  if (code.startsWith('ECONN')) return '连接失败'
+  return fallback || '连接失败'
+}
+/** 证书校验未通过的具体原因（探测时不校验证书，这里只用于提示） */
+export function describeCertError(code) {
+  if (!code) return '证书不受信任'
+  if (code === 'DEPTH_ZERO_SELF_SIGNED_CERT' || code === 'SELF_SIGNED_CERT_IN_CHAIN') return '证书为自签名'
+  if (code === 'CERT_HAS_EXPIRED' || code === 'CERT_NOT_YET_VALID') return code === 'CERT_HAS_EXPIRED' ? '证书已过期' : '证书尚未生效'
+  if (code === 'ERR_TLS_CERT_ALTNAME_INVALID') return '证书与地址域名不匹配'
+  if (code.startsWith('UNABLE_TO_')) return '证书链不受信任'
+  return '证书不受信任'
+}
 
 /** 连接主机端口（默认 SSH 22）：{ state: ok | fail, ms, code?, message? } */
 export function probeHost(host, port = 22, timeoutMs = CHECK_TIMEOUT_MS) {
@@ -777,22 +802,57 @@ export function probeHost(host, port = 22, timeoutMs = CHECK_TIMEOUT_MS) {
   })
 }
 
-/** 请求 Web 地址：有响应即视为可达（5xx 记为服务报错）；证书不受信任时仍按可达显示并标注 */
-export function probeUrl(url, timeoutMs = CHECK_TIMEOUT_MS) {
-  return new Promise((resolve) => {
+/** 对 HTTPS 地址做一次不校验证书、兼容旧版 TLS 的握手，只判断服务是否在线 */
+const probeTlsHandshake = (target, timeoutMs = CHECK_TIMEOUT_MS) =>
+  new Promise((resolve) => {
     const started = Date.now()
-    let target
-    try {
-      target = new URL(url)
-    } catch {
-      return resolve({ state: 'fail', code: 'EINVALID', message: '地址无效', ms: 0 })
+    const isIp = net.isIP(target.hostname) > 0
+    let socket
+    const finish = (result) => {
+      if (socket) socket.destroy()
+      resolve({ ...result, ms: Date.now() - started })
     }
-    const secure = target.protocol === 'https:'
+    try {
+      socket = tls.connect({
+        host: target.hostname,
+        port: target.port || 443,
+        servername: isIp ? undefined : target.hostname,
+        rejectUnauthorized: false,
+        minVersion: 'TLSv1',
+        ciphers: 'DEFAULT:@SECLEVEL=0',
+        secureOptions: crypto.constants.SSL_OP_LEGACY_SERVER_CONNECT,
+      })
+    } catch (error) {
+      return finish({ ok: false, code: error?.code ?? 'ETLS', message: probeMessage(error?.code, error?.message) })
+    }
+    socket.setTimeout(timeoutMs, () => finish({ ok: false, code: 'ETIMEOUT', message: PROBE_ERRORS.ETIMEOUT }))
+    socket.once('secureConnect', () => {
+      const cert = socket.authorizationError
+      finish({ ok: true, tlsError: cert ? describeCertError(cert) : undefined })
+    })
+    socket.once('error', (error) => finish({ ok: false, code: error?.code ?? 'ETLS', message: probeMessage(error?.code, error?.message) }))
+  })
+
+/**
+ * 请求 Web 地址：有响应即视为可达（5xx 记为服务报错，证书不受信任记为提醒）。
+ * HTTPS 握手失败时进一步区分：地址写成了 https:// 但对方是 HTTP 服务；或对方只支持旧版 TLS。
+ */
+export async function probeUrl(url, timeoutMs = CHECK_TIMEOUT_MS) {
+  const started = Date.now()
+  let target
+  try {
+    target = new URL(url)
+  } catch {
+    return { state: 'fail', code: 'EINVALID', message: '地址无效', ms: 0 }
+  }
+  const secure = target.protocol === 'https:'
+  const ms = () => Date.now() - started
+  const first = await new Promise((resolve) => {
     let done = false
     const finish = (result) => {
       if (done) return
       done = true
-      resolve({ ...result, ms: Date.now() - started })
+      resolve(result)
     }
     const request = (secure ? https : http).get(
       target,
@@ -801,7 +861,8 @@ export function probeUrl(url, timeoutMs = CHECK_TIMEOUT_MS) {
         const status = response.statusCode || 0
         const cert = secure ? response.socket && response.socket.authorizationError : undefined
         response.destroy()
-        finish(compact({ state: status >= 500 ? 'error' : 'ok', status, tlsError: cert ? probeMessage(cert, '证书不受信任') : undefined }))
+        const tlsError = cert ? describeCertError(cert) : undefined
+        finish(compact({ state: status >= 500 ? 'error' : tlsError ? 'warn' : 'ok', status, tlsError }))
       },
     )
     request.on('timeout', () => {
@@ -810,6 +871,22 @@ export function probeUrl(url, timeoutMs = CHECK_TIMEOUT_MS) {
     })
     request.on('error', (error) => finish({ state: 'fail', code: error?.code ?? 'ECONN', message: probeMessage(error?.code, error?.message) }))
   })
+
+  if (first.state !== 'fail' || !secure) return { ...first, ms: ms() }
+  if (first.code === 'ETIMEOUT' || first.code === 'ENOTFOUND' || first.code === 'EAI_AGAIN' || first.code === 'ECONNREFUSED') return { ...first, ms: ms() }
+
+  // https:// 握手失败：先看同一端口是否其实是 HTTP 服务
+  const plain = target.port ? `http://${target.hostname}:${target.port}${target.pathname}${target.search}` : `http://${target.hostname}${target.pathname}${target.search}`
+  const asHttp = await probeUrl(plain, timeoutMs)
+  if (asHttp.state === 'ok' || asHttp.state === 'error') {
+    return { state: 'warn', status: asHttp.status, message: '该地址提供的是 HTTP 服务，应使用 http:// 而不是 https://', ms: ms() }
+  }
+  // 再用兼容旧版 TLS 的方式握手：能连上说明服务在线，只是无法按常规 HTTPS 访问
+  const handshake = await probeTlsHandshake(target, timeoutMs)
+  if (handshake.ok) {
+    return { state: 'warn', tlsError: handshake.tlsError, message: 'TLS 可以连接，但常规 HTTPS 请求失败（对方可能只支持较旧的 TLS 版本或加密套件）', ms: ms() }
+  }
+  return { state: 'fail', code: first.code, message: first.code === 'EPROTO' || String(first.code).startsWith('ERR_TLS_') ? `${PROBE_ERRORS.EPROTO}` : first.message, ms: ms() }
 }
 
 /** 测试一个环境的全部环境内容；结果只保存在调用方，不写入存储 */
@@ -826,10 +903,10 @@ export async function checkEnv(view) {
     }),
   )
   const count = (state) => results.filter((r) => r.state === state).length
-  return { id: view.id, checkedAt: new Date().toISOString(), results, summary: compact({ ok: count('ok'), error: count('error'), fail: count('fail'), skip: count('skip') }) }
+  return { id: view.id, checkedAt: new Date().toISOString(), results, summary: compact({ ok: count('ok'), warn: count('warn'), error: count('error'), fail: count('fail'), skip: count('skip') }) }
 }
 
-const CHECK_STATE_TEXT = { ok: '可达', error: '服务报错', fail: '不可达', skip: '未测试' }
+const CHECK_STATE_TEXT = { ok: '可达', warn: '可达，有提醒', error: '服务报错', fail: '不可达', skip: '未测试' }
 
 /** 连通性结果的可读文本（Agent 工具与 /env 命令共用） */
 export function formatCheck(check, view) {
@@ -840,13 +917,21 @@ export function formatCheck(check, view) {
   }
   const lines = check.results.map((r) => {
     let detail
-    if (r.state === 'ok') detail = r.category === 'server' ? `SSH 端口可连 · ${r.ms} ms` : `HTTP ${r.status} · ${r.ms} ms${r.tlsError ? `（${r.tlsError}）` : ''}`
+    if (r.state === 'ok') detail = r.category === 'server' ? `SSH 端口可连 · ${r.ms} ms` : `HTTP ${r.status} · ${r.ms} ms`
+    else if (r.state === 'warn') detail = r.status ? `HTTP ${r.status} · ${r.ms} ms（${r.message || r.tlsError}）` : `${r.message}${r.tlsError ? `（${r.tlsError}）` : ''}`
     else if (r.state === 'error') detail = `HTTP ${r.status} · ${r.ms} ms（服务返回错误）`
     else detail = r.message
     return `  ${title(r.key)}  ${r.target || '—'}   ${detail}`
   })
-  const tested = check.summary.ok + check.summary.error + check.summary.fail
-  const overall = tested === 0 ? '没有可测试的内容' : check.summary.fail + check.summary.error === 0 ? '全部可达' : check.summary.ok === 0 ? '全部不可达' : '部分不可达'
+  const s = check.summary || {}
+  const tested = (s.ok || 0) + (s.warn || 0) + (s.error || 0) + (s.fail || 0)
+  const overall = !tested
+    ? '没有可测试的内容'
+    : s.fail
+      ? s.ok || s.warn || s.error ? '部分不可达' : '全部不可达'
+      : s.error
+        ? '可达，有服务报错'
+        : s.warn ? '可达，证书有提醒' : '全部可达'
   return [`${view ? `${view.name}（${view.id}）` : check.id}  ${overall}  ${new Date(check.checkedAt).toLocaleTimeString('zh-CN', { hour12: false })}`, ...lines].join('\n')
 }
 

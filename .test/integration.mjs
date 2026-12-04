@@ -413,6 +413,7 @@ console.log('✓ DELETE /envs/:id removes record + credentials')
     { key: 'console', type: 'console', url: `http://127.0.0.1:${port}/err` },
     { key: 'server', type: 'server', host: '127.0.0.1', port },
     { key: 'tenant', type: 'tenant' },
+    { key: 'legacy', type: 'business', name: '旧系统', url: `https://127.0.0.1:${port}/ok` },
   ] })
   r = await call('POST', '/api/env-manager/envs/probe/check')
   assert.equal(r.status, 200, JSON.stringify(r.body))
@@ -423,19 +424,22 @@ console.log('✓ DELETE /envs/:id removes record + credentials')
     ['console', 'error', 502, `http://127.0.0.1:${port}/err`],
     ['server', 'ok', undefined, `127.0.0.1:${port}`],
     ['tenant', 'skip', undefined, undefined],
+    ['legacy', 'warn', 200, `https://127.0.0.1:${port}/ok`],
   ])
   assert.ok(check.results.slice(0, 3).every((x) => typeof x.ms === 'number'), 'latency recorded')
-  assert.deepEqual(check.summary, { ok: 2, error: 1, fail: 0, skip: 1 }, 'every state is counted, including zeros')
+  assert.deepEqual(check.summary, { ok: 2, warn: 1, error: 1, fail: 0, skip: 1 }, 'every state is counted, including zeros')
+  assert.equal(check.results[4].message, '该地址提供的是 HTTP 服务，应使用 http:// 而不是 https://', 'https:// pointing at an HTTP port is reported, not failed')
   r = await call('POST', '/api/env-manager/envs/nope/check'); assert.equal(r.status, 404); assert.equal(r.body.code, 'env/not-found')
   r = await call('POST', '/api/env-manager/check')
   assert.equal(r.status, 200, JSON.stringify(r.body))
   assert.deepEqual(r.body.result.checks.map((x) => x.id).sort(), ['dns', 'ghost', 'legacy', 'my-dev', 'probe', 'relaxed'], 'all envs checked in one call')
   const text = await run('env_check', { id: 'probe' })
-  assert.match(text, /^探测（probe）  部分不可达  \d{2}:\d{2}:\d{2}\n/)
+  assert.match(text, /^探测（probe）  可达，有服务报错  \d{2}:\d{2}:\d{2}\n/)
   assert.match(text, new RegExp(`业务面  http://127\\.0\\.0\\.1:${port}/ok   HTTP 200 · \\d+ ms`))
   assert.match(text, new RegExp(`Web 控制台  http://127\\.0\\.0\\.1:${port}/err   HTTP 502 · \\d+ ms（服务返回错误）`))
   assert.match(text, /主机  127\.0\.0\.1:\d+   SSH 端口可连 · \d+ ms/)
   assert.match(text, /租户面  —   未配置地址/)
+  assert.match(text, new RegExp(`业务面「旧系统」  https://127\\.0\\.0\\.1:${port}/ok   HTTP 200 · \\d+ ms（该地址提供的是 HTTP 服务，应使用 http:// 而不是 https://）`))
   assert.equal(typeof await run('env_check', {}), 'string', 'env_check without id checks every env')
   assert.deepEqual(JSON.parse(JSON.stringify(tools.get('env_check').presentCall({ id: 'probe' }))).title, '测试环境连通性 probe')
   await new Promise((resolve) => srv.close(resolve))

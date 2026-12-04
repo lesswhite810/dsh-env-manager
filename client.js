@@ -668,19 +668,23 @@ ${under('.dem-checks .dem-check')}{margin:0}
     function overallOf(check) {
       if (!check || !Array.isArray(check.results)) return null;
       const s = check.summary || {};
-      const tested = (s.ok || 0) + (s.error || 0) + (s.fail || 0);
+      const tested = (s.ok || 0) + (s.warn || 0) + (s.error || 0) + (s.fail || 0);
       if (!tested) return { state: 'none', label: '无可测内容' };
-      if (!s.fail && !s.error) return { state: 'ok', label: '全部可达' };
-      if (!s.ok) return { state: 'fail', label: '全部不可达' };
-      return { state: 'warn', label: '部分不可达' };
+      if (s.fail) return s.ok || s.warn || s.error ? { state: 'warn', label: '部分不可达' } : { state: 'fail', label: '全部不可达' };
+      if (s.error) return { state: 'warn', label: '可达，有服务报错' };
+      if (s.warn) return { state: 'warn', label: '可达，证书有提醒' };
+      return { state: 'ok', label: '全部可达' };
     }
     const checkTime = (iso) => new Date(iso).toLocaleTimeString('zh-CN', { hour12: false });
     function checkDetail(result) {
       if (!result) return '';
-      if (result.state === 'ok') return result.category === 'server' ? 'SSH 端口可连 · ' + result.ms + ' ms' : 'HTTP ' + result.status + ' · ' + result.ms + ' ms' + (result.tlsError ? '（' + result.tlsError + '，按可达显示）' : '');
+      if (result.state === 'ok') return result.category === 'server' ? 'SSH 端口可连 · ' + result.ms + ' ms' : 'HTTP ' + result.status + ' · ' + result.ms + ' ms';
+      if (result.state === 'warn') return result.status ? 'HTTP ' + result.status + ' · ' + result.ms + ' ms（' + (result.message || result.tlsError) + '）' : '' + (result.message || '有提醒') + (result.tlsError ? '（' + result.tlsError + '）' : '');
       if (result.state === 'error') return 'HTTP ' + result.status + ' · ' + result.ms + ' ms（服务返回错误）';
       return result.message || '未测试';
     }
+    const checkClass = (state) => (state === 'ok' ? 'dem-check-ok' : state === 'fail' ? 'dem-check-fail' : 'dem-check-warn');
+    const checkDotClass = (state) => 'dem-check-dot dem-check-dot-' + (state === 'ok' ? 'ok' : state === 'fail' ? 'fail' : 'warn');
     function CheckBadge({ check, checking }) {
       if (checking) return h('span', { className: 'dem-check dem-muted', role: 'status' }, '测试中…');
       const overall = overallOf(check);
@@ -692,14 +696,14 @@ ${under('.dem-checks .dem-check')}{margin:0}
       if (!result || result.state === 'skip') return null;
       return h('div', { className: 'dem-check-line' },
         h('span', { className: 'dem-account-label' }, '连通性'),
-        h('span', { className: 'dem-check ' + (result.state === 'ok' ? 'dem-check-ok' : result.state === 'error' ? 'dem-check-warn' : 'dem-check-fail') },
+        h('span', { className: 'dem-check ' + checkClass(result.state) },
           h('span', { className: 'dem-check-dot' }), checkDetail(result)));
     }
     /** 卡片行标签后的连通性小圆点 */
     function checkDot(check, key) {
       const result = check && Array.isArray(check.results) ? check.results.find((r) => r.key === key) : undefined;
       if (!result || result.state === 'skip') return null;
-      return h('span', { className: 'dem-check-dot dem-check-dot-' + (result.state === 'ok' ? 'ok' : result.state === 'error' ? 'warn' : 'fail'), title: '连通性：' + checkDetail(result), 'aria-label': '连通性：' + checkDetail(result) });
+      return h('span', { className: checkDotClass(result.state), title: '连通性：' + checkDetail(result), 'aria-label': '连通性：' + checkDetail(result) });
     }
     /** 卡片内的一个组件：类型 + 别名 + 地址 / 主机 + 操作 + 账号摘要 */
     function ComponentRow({ types, c, sec, onOpen, onOpenInApp, check }) {
