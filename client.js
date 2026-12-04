@@ -197,14 +197,26 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-chip{height:28px;padding:0 11px;border-radius:999px;border:1px solid var(--dem-border);background:var(--dem-surface);color:var(--dem-text-2);font-size:12px;line-height:1;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
 .dem-chip:hover{background:var(--dem-hover);color:var(--dem-text)}
 .dem-chip-on,.dem-chip-on:hover{background:var(--dem-primary);border-color:var(--dem-primary);color:var(--dem-on-primary)}
-/* 标签筛选：「名:值」标签每个维度一行 */
-.dem-filters{display:flex;flex-direction:column;gap:8px;margin:-4px 0 14px}
-.dem-filter-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
-.dem-filter-name{font-size:12px;color:var(--dem-text-3);white-space:nowrap;flex:0 0 auto}
-.dem-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
-.dem-stat{padding:10px 14px;border:1px solid var(--dem-border);border-radius:10px;background:var(--dem-surface)}
-.dem-stat-num{font-size:18px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums}
-.dem-stat-label{color:var(--dem-text-3);font-size:12px;margin-top:2px}
+/* 分类筛选：「分类」下拉里逐级选择「名:值」标签，已选路径单独一行，始终只占一行 */
+.dem-filter-wrap{position:relative;flex:0 0 auto}
+.dem-filter-toggle .dem-chevron{margin-left:-2px;transition:transform .15s}
+.dem-filter-toggle[aria-expanded="true"] .dem-chevron{transform:rotate(180deg)}
+.dem-popover{position:absolute;top:calc(100% + 6px);right:0;z-index:40;min-width:280px;max-width:min(520px,calc(100vw - 48px));max-height:340px;overflow:auto;padding:6px 12px;border-radius:10px;background:var(--dem-surface);border:1px solid var(--dem-border);box-shadow:0 10px 28px rgba(0,0,0,.16)}
+.dem-popover-row{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;padding:8px 0;min-width:0}
+.dem-popover-row + .dem-popover-row{border-top:1px solid var(--dem-border-soft)}
+.dem-filter-name{font-size:12px;line-height:28px;color:var(--dem-text-3);white-space:nowrap;flex:0 0 auto}
+.dem-popover-empty{padding:12px 0;color:var(--dem-text-3);font-size:12px}
+.dem-chip-count{margin-left:6px;color:var(--dem-text-3);font-variant-numeric:tabular-nums}
+.dem-path{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:-6px 0 12px;font-size:12px;color:var(--dem-text-2);min-height:24px}
+.dem-path-root{border:0;background:none;padding:2px 4px;color:var(--dem-text-3);cursor:pointer;font-size:12px}
+.dem-path-root:hover{color:var(--dem-text)}
+.dem-path-item{display:inline-flex;align-items:center;gap:4px}
+.dem-path-sep{color:var(--dem-text-3);padding:0 2px}
+.dem-path-step{display:inline-flex;align-items:center;gap:2px;height:24px;padding:0 2px 0 8px;border-radius:999px;border:1px solid var(--dem-border);background:var(--dem-card);color:var(--dem-text)}
+.dem-path-step b{font-weight:600;margin-left:1px}
+.dem-path-remove{width:20px;height:20px;border:0;border-radius:50%;background:none;color:var(--dem-text-3);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:14px;line-height:1;padding:0}
+.dem-path-remove:hover{background:var(--dem-hover);color:var(--dem-text)}
+.dem-path-clear{margin-left:6px;border:0;background:none;padding:2px 6px;color:var(--dem-link);cursor:pointer;font-size:12px}
 /* 瀑布流：多列布局，卡片从上到下依次排列，不会被同一行最高的卡片撑出空白 */
 .dem-grid{columns:360px;column-gap:14px}
 .dem-grid-1{columns:1}
@@ -500,6 +512,8 @@ ${under('.dem-checks .dem-check')}{margin:0}
       edit: ['M11.3 2.7l2 2L5.5 12.5l-2.7.7.7-2.7z', 'M10 4l2 2'],
       info: ['M8 11.5V7.5', 'M8 5h.01', 'M8 14.5A6.5 6.5 0 1 0 8 1.5a6.5 6.5 0 0 0 0 13z'],
       back: ['M9.5 3.5L5 8l4.5 4.5'],
+      filter: ['M2.5 3.5h11L9.5 8.5V13l-3-1.5V8.5z'],
+      chevron: ['M5.5 6.5L8 9l2.5-2.5'],
       pulse: ['M2 8h2.5l1.5-4 3 8 1.5-4H14'],
       env: ['M2.5 3h11', 'M2.5 8h11', 'M2.5 13h11', 'M5 1.5v3', 'M11 6.5v3', 'M7 11.5v3'],
       types: ['M2.5 4h11', 'M2.5 8h11', 'M2.5 12h5', 'M10 12l1.5 1.5L14.5 10'],
@@ -1140,12 +1154,6 @@ ${under('.dem-checks .dem-check')}{margin:0}
       const haystack = parts.filter(Boolean).join('\n').toLowerCase();
       return query.toLowerCase().split(/\s+/).filter(Boolean).every((word) => haystack.includes(word));
     }
-    function Stats({ envs, types }) {
-      const has = (key) => envs.filter((e) => (e.components || []).some((c) => c.type === key)).length;
-      const items = [['环境总数', envs.length]].concat(types.map((t) => ['含' + t.label, has(t.key)]));
-      return h('div', { className: 'dem-stats' }, items.map(([label, n]) => h('div', { key: label, className: 'dem-stat' },
-        h('div', { className: 'dem-stat-num' }, n), h('div', { className: 'dem-stat-label' }, label))));
-    }
     // ---------------------------------------------------------------------------
     // 类型管理弹窗：新增 / 修改 / 删除环境内容类型，配置每个类型的必填项
     // ---------------------------------------------------------------------------
@@ -1276,16 +1284,41 @@ ${under('.dem-checks .dem-check')}{margin:0}
       const zh = (a, b) => a.localeCompare(b, 'zh-CN');
       return Array.from(by, ([name, values]) => ({ name, values: Array.from(values, ([value, count]) => ({ value, count })).sort((a, b) => zh(a.value, b.value)) })).sort((a, b) => zh(a.name, b.name));
     }
-    function FilterRows({ filters, dims, onChange }) {
-      return h('div', { className: 'dem-filters', role: 'group', 'aria-label': '按标签筛选' }, filters.map((f) => {
-        const active = dims[f.name] || '';
-        const pick = (value) => onChange(Object.assign({}, dims, { [f.name]: value }));
-        return h('div', { key: f.name, className: 'dem-filter-row' },
-          h('span', { className: 'dem-filter-name' }, f.name),
-          h('div', { className: 'dem-chips' },
-            h('button', { key: '__all', type: 'button', className: 'dem-chip' + (active ? '' : ' dem-chip-on'), 'aria-pressed': !active, onClick: () => pick('') }, '全部'),
-            f.values.map((v) => h('button', { key: v.value, type: 'button', className: 'dem-chip' + (active === v.value ? ' dem-chip-on' : ''), 'aria-pressed': active === v.value, title: v.count + ' 个环境', onClick: () => pick(active === v.value ? '' : v.value) }, v.value))));
-      }));
+    /** 逐级筛选：path 是按选择顺序记录的步骤 [{ name, value }]（每个名称最多一步），各步骤同时生效 */
+    const matchPath = (env, path) => (path || []).every((step) => hasTag(env, step.name, step.value));
+    /** 下一级可选项：尚未选过的维度，取值与数量只在当前路径筛出的环境范围内统计 */
+    function drillOptions(envs, path) {
+      const steps = path || [];
+      const used = new Set(steps.map((step) => step.name));
+      return tagDimensions(envs.filter((env) => matchPath(env, steps))).filter((dim) => !used.has(dim.name));
+    }
+    /** 追加一步；同名维度已在路径中时原地替换取值 */
+    function applyStep(path, name, value) {
+      const steps = (path || []).map((step) => ({ name: step.name, value: step.value }));
+      const index = steps.findIndex((step) => step.name === name);
+      if (index === -1) steps.push({ name, value }); else steps[index] = { name, value };
+      return steps;
+    }
+    const removeStep = (path, name) => (path || []).filter((step) => step.name !== name);
+    /** 「分类」下拉：每个维度一行，列出该维度在当前范围内的取值与数量 */
+    function FilterMenu({ options, onPick }) {
+      return h('div', { className: 'dem-popover', role: 'group', 'aria-label': '选择分类' },
+        options.length
+          ? options.map((dim) => h('div', { key: dim.name, className: 'dem-popover-row' },
+            h('span', { className: 'dem-filter-name' }, dim.name),
+            h('div', { className: 'dem-chips' }, dim.values.map((v) => h('button', { key: v.value, type: 'button', className: 'dem-chip', title: v.count + ' 个环境', onClick: () => onPick(dim.name, v.value) }, v.value, h('span', { className: 'dem-chip-count' }, v.count))))))
+          : h('div', { className: 'dem-popover-empty' }, '所有分类都已选中'));
+    }
+    /** 已选路径：全部环境 › 名称: 值 × › …，每一步可单独移除 */
+    function PathBar({ path, onRemove, onClear }) {
+      return h('div', { className: 'dem-path', role: 'group', 'aria-label': '当前筛选路径' },
+        h('button', { type: 'button', className: 'dem-path-root', onClick: onClear }, '全部环境'),
+        path.map((step) => h('span', { key: step.name, className: 'dem-path-item' },
+          h('span', { className: 'dem-path-sep', 'aria-hidden': 'true' }, '›'),
+          h('span', { className: 'dem-path-step' }, step.name + ': ',
+            h('b', null, step.value),
+            h('button', { type: 'button', className: 'dem-path-remove', 'aria-label': '移除筛选 ' + step.name + ':' + step.value, title: '移除此筛选', onClick: () => onRemove(step.name) }, '×')))),
+        h('button', { type: 'button', className: 'dem-path-clear', onClick: onClear }, '清除'));
     }
     function EnvPage({ ctx }) {
       const [envs, setEnvs] = useState([]);
@@ -1294,7 +1327,9 @@ ${under('.dem-checks .dem-check')}{margin:0}
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState('');
       const [query, setQuery] = useState('');
-      const [dims, setDims] = useState({});
+      const [path, setPath] = useState([]); // 分类筛选路径：[{ name, value }]，按选择顺序
+      const [menuOpen, setMenuOpen] = useState(false);
+      const menuRef = useRef(null);
       const [view, setView] = useState({ kind: 'list' });
       const [showSettings, setShowSettings] = useState(false);
       const [showTypes, setShowTypes] = useState(false);
@@ -1331,8 +1366,17 @@ ${under('.dem-checks .dem-check')}{margin:0}
         }
         return () => { alive = false; document.removeEventListener('visibilitychange', onVisible); if (typeof unsub === 'function') unsub(); };
       }, []); // eslint-disable-line react-hooks/exhaustive-deps
-      const filters = useMemo(() => tagDimensions(envs), [envs]);
-      const filtered = useMemo(() => envs.filter((e) => Object.keys(dims).every((name) => !dims[name] || hasTag(e, name, dims[name])) && matches(e, query, types)), [envs, dims, query, types]);
+      const hasFilters = useMemo(() => tagDimensions(envs).length > 0, [envs]); // 是否存在「名:值」标签
+      const filtered = useMemo(() => envs.filter((e) => matchPath(e, path) && matches(e, query, types)), [envs, path, query, types]);
+      const drill = useMemo(() => (menuOpen ? drillOptions(envs, path) : []), [envs, path, menuOpen]);
+      useEffect(() => {
+        if (!menuOpen) return;
+        const onDown = (event) => { if (menuRef.current && !menuRef.current.contains(event.target)) setMenuOpen(false); };
+        const onKey = (event) => { if (event.key === 'Escape') setMenuOpen(false); };
+        document.addEventListener('mousedown', onDown);
+        document.addEventListener('keydown', onKey);
+        return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+      }, [menuOpen]);
       const openInApp = (url) => jumpInAppFromPage(ctx, url);
       const openExternal = (url) => jump(ctx, url, true);
       const current = view.id ? envs.find((e) => e.id === view.id) : undefined;
@@ -1371,8 +1415,11 @@ ${under('.dem-checks .dem-check')}{margin:0}
             h('button', { type: 'button', className: 'dem-btn dem-btn-primary', onClick: () => setView({ kind: 'new' }) }, h(Icon, { name: 'plus' }), '新建环境'))),
         h('div', { className: 'dem-toolbar' },
           h(SearchBox, { value: query, onChange: setQuery, placeholder: '搜索名称、地址、主机、账号或标签' }),
+          h('div', { className: 'dem-filter-wrap', ref: menuRef },
+            h('button', { type: 'button', className: 'dem-btn dem-filter-toggle', 'aria-haspopup': 'true', 'aria-expanded': menuOpen, disabled: !hasFilters, title: hasFilters ? '按标签逐级筛选' : '没有「名:值」形式的标签，无法筛选', onClick: () => setMenuOpen(!menuOpen) }, h(Icon, { name: 'filter' }), '分类', h(Icon, { name: 'chevron', className: 'dem-chevron' })),
+            menuOpen ? h(FilterMenu, { options: drill, onPick: (name, value) => { setPath((prev) => applyStep(prev, name, value)); setMenuOpen(false); } }) : null),
           h('button', { type: 'button', className: 'dem-btn', disabled: !!checking.__all || !envs.length, title: '从本机测试全部环境的网络连通性（不验证账号密码）', onClick: () => runCheck() }, h(Icon, { name: 'pulse' }), checking.__all ? '测试中…' : '测试全部')),
-        filters.length ? h(FilterRows, { filters, dims, onChange: setDims }) : null,
+        path.length ? h(PathBar, { path, onRemove: (name) => setPath((prev) => removeStep(prev, name)), onClear: () => setPath([]) }) : null,
         error ? h('div', { className: 'dem-error', role: 'alert' }, '加载失败：', error, ' ', h('button', { type: 'button', className: 'dem-btn dem-btn-sm', onClick: reload }, '重试')) : null,
         loading && !envs.length
           ? h('div', { className: 'dem-loading' }, h('div', { className: 'dem-skeleton', style: { width: 200 } }), h('div', { className: 'dem-skeleton dem-skeleton-card' }), h('div', { className: 'dem-skeleton dem-skeleton-card' }))
@@ -1383,10 +1430,8 @@ ${under('.dem-checks .dem-check')}{margin:0}
               h('div', null, '点击「新建环境」添加第一个环境，或在对话中告诉助手：新建一个开发环境'),
               h('div', { style: { marginTop: 16 } }, h('button', { type: 'button', className: 'dem-btn dem-btn-primary', onClick: () => setView({ kind: 'new' }) }, h(Icon, { name: 'plus' }), '新建环境')))
             : filtered.length === 0
-              ? h('div', { className: 'dem-empty' }, h('div', { className: 'dem-empty-title' }, '没有匹配的环境'), h('div', null, '换个关键词或标签试试'))
-              : h('div', null,
-                h(Stats, { envs: filtered, types }),
-                h('div', { className: 'dem-grid' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload, check: checks[env.id], checking: !!checking[env.id], onCheck: () => runCheck(env.id) })))),
+              ? h('div', { className: 'dem-empty' }, h('div', { className: 'dem-empty-title' }, '没有匹配的环境'), h('div', null, '换个关键词或分类试试'))
+              : h('div', { className: 'dem-grid' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload, check: checks[env.id], checking: !!checking[env.id], onCheck: () => runCheck(env.id) }))),
         h('div', { className: 'dem-hint' }, '环境由若干「内容」组成：Web 应用 / 系统（管理面、业务面等，类型可在「类型管理」中增删）填地址与账号密码，地址可直接输入 IP:端口；主机填 IP / 域名与系统账号，可复制登录命令，Web 应用可关联「所在主机」。账号规则：Web 账号默认 ' + settings.webUsername + '，后端账号默认 ' + settings.backendUsername + '，主机系统账号默认 ' + settings.serverUsername + '；Web 密码各应用单独设置、互不继承，后端密码 / 主机密码留空时使用「默认账号」中的默认密码。密码保存在 DSH 凭据库中，仅点击「显示」或「复制」时读取。对话中可用 /env 或 env_* 工具查询与修改。')), dialog);
     }
     function EnvPanel({ ctx }) {
@@ -1438,7 +1483,7 @@ ${under('.dem-checks .dem-check')}{margin:0}
     // ---------------------------------------------------------------------------
     return {
       inject: ['slots', 'layout'],
-      __internals: { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, AccountSummary, Stats, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, parseTag, tagDimensions, hasTag, FilterRows, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, checkEnv, checkAll, overallOf, checkDetail, CheckBadge, CheckLine, checkDot, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES },
+      __internals: { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, AccountSummary, matchPath, drillOptions, applyStep, removeStep, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, parseTag, tagDimensions, hasTag, FilterMenu, PathBar, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, checkEnv, checkAll, overallOf, checkDetail, CheckBadge, CheckLine, checkDot, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES },
       apply(ctx) {
         const effect = (label, fn) => ctx.effect(() => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {}; }, label);
         effect('env-manager: 样式', () => {
