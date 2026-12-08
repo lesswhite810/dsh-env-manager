@@ -138,6 +138,8 @@
   const envView = (meta) => Object.assign({}, meta, { components: resolve(meta.id).components });
   const viewSettings = () => ({ webUsername: SETTINGS.webUsername, backendUsername: SETTINGS.backendUsername, serverUsername: SETTINGS.serverUsername, hasDefaultBackendPassword: !!DEFAULTS.backendPassword, hasDefaultServerPassword: !!DEFAULTS.serverPassword });
   const ENVS = () => META.map(envView);
+  // ?extra=1：给样例环境补充更多「名:值」标签，用来检查筛选条件超过三个时的「展开 / 收起」
+  if (params.has('extra')) META.forEach((meta, i) => { meta.tags.push('模块:' + ['订单', '用户'][i % 2], '负责人:' + ['张三', '李四'][i % 2]); });
   const findMeta = (id) => META.find((e) => e.id === id);
   const compact = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 

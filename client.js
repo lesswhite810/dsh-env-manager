@@ -149,7 +149,7 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-iconbtn{width:26px;height:26px;padding:0;border-radius:7px;border:1px solid transparent;background:transparent;color:var(--dem-text-2);font-size:14px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background .15s,color .15s}
 .dem-iconbtn:hover{background:var(--dem-hover);color:var(--dem-text)}
 .dem-iconbtn-danger:hover{background:var(--dem-danger-hover);color:var(--dem-danger)}
-.dem-btn:focus-visible,.dem-iconbtn:focus-visible,.dem-chip:focus-visible,.dem-input:focus-visible,.dem-envcard-name:focus-visible,.dem-back:focus-visible{outline:2px solid var(--dem-focus);outline-offset:1px}
+.dem-btn:focus-visible,.dem-iconbtn:focus-visible,.dem-chip:focus-visible,.dem-input:focus-visible,.dem-envcard-name:focus-visible,.dem-back:focus-visible,.dem-filter-more:focus-visible,.dem-filter-clear:focus-visible{outline:2px solid var(--dem-focus);outline-offset:1px}
 
 /* 标签 / 徽章 */
 .dem-badge{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:500;line-height:1;white-space:nowrap;flex:none}
@@ -196,13 +196,17 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-chip{display:inline-flex;align-items:center;flex:0 0 auto;height:28px;padding:0 11px;border-radius:999px;border:1px solid var(--dem-border);background:var(--dem-surface);color:var(--dem-text-2);font-size:12px;line-height:1;white-space:nowrap;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
 .dem-chip:hover{background:var(--dem-hover);color:var(--dem-text)}
 .dem-chip-on,.dem-chip-on:hover{background:var(--dem-primary);border-color:var(--dem-primary);color:var(--dem-on-primary)}
-.dem-chip-name{margin-right:5px;font-size:11px;color:var(--dem-text-3)}
-.dem-chip-on .dem-chip-name{color:inherit;opacity:.8}
-/* 标签筛选条：「名:值」标签的每个取值直接是一个按钮，点一下即筛选；始终只占一行，放不下时横向滚动 */
-.dem-filterbar{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;margin:-4px 0 12px;padding:2px 2px 4px;scrollbar-width:thin;scrollbar-color:var(--dem-border-strong) transparent}
-.dem-filterbar::-webkit-scrollbar{height:6px}
-.dem-filterbar::-webkit-scrollbar-thumb{background:var(--dem-border-strong);border-radius:3px}
-.dem-filterbar::-webkit-scrollbar-track{background:transparent}
+/* 标签筛选：每个筛选条件（标签名）占一行，列出该条件的全部取值，点一下即筛选；按取值数量从多到少排列，默认只显示前三个，其余点「展开」 */
+.dem-filters{margin:-2px 0 10px;min-width:0}
+.dem-filter-row{display:flex;align-items:flex-start;gap:10px;min-width:0}
+.dem-filter-row + .dem-filter-row{margin-top:8px}
+.dem-filter-label{flex:none;min-width:56px;max-width:132px;height:28px;line-height:28px;font-size:12px;color:var(--dem-text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dem-filter-values{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.dem-filter-foot{display:flex;justify-content:flex-end;align-items:center;gap:12px;margin-top:4px}
+.dem-filter-more,.dem-filter-clear{display:inline-flex;align-items:center;gap:2px;height:24px;padding:0 6px;border:0;border-radius:6px;background:none;color:var(--dem-link);font-size:12px;line-height:1;cursor:pointer}
+.dem-filter-more:hover,.dem-filter-clear:hover{background:var(--dem-hover);color:var(--dem-text)}
+.dem-filter-more .dem-chevron{transition:transform .15s}
+.dem-filter-more .dem-chevron-open{transform:rotate(180deg)}
 /* 瀑布流：多列布局，卡片从上到下依次排列，不会被同一行最高的卡片撑出空白 */
 .dem-grid{columns:360px;column-gap:14px}
 .dem-grid-1{columns:1}
@@ -498,6 +502,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
       edit: ['M11.3 2.7l2 2L5.5 12.5l-2.7.7.7-2.7z', 'M10 4l2 2'],
       info: ['M8 11.5V7.5', 'M8 5h.01', 'M8 14.5A6.5 6.5 0 1 0 8 1.5a6.5 6.5 0 0 0 0 13z'],
       back: ['M9.5 3.5L5 8l4.5 4.5'],
+      chevron: ['M5.5 6.5L8 9l2.5-2.5'],
       pulse: ['M2 8h2.5l1.5-4 3 8 1.5-4H14'],
       env: ['M2.5 3h11', 'M2.5 8h11', 'M2.5 13h11', 'M5 1.5v3', 'M11 6.5v3', 'M7 11.5v3'],
       types: ['M2.5 4h11', 'M2.5 8h11', 'M2.5 12h5', 'M10 12l1.5 1.5L14.5 10'],
@@ -1274,14 +1279,17 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
     }
     /** 逐级筛选：path 是按选择顺序记录的步骤 [{ name, value }]（每个名称最多一步），各步骤同时生效 */
     const matchPath = (env, path) => (path || []).every((step) => hasTag(env, step.name, step.value));
-    /** 筛选条的选项：每个维度都列出；取值与数量只在「其他已选维度」筛出的环境范围内统计，因此可以直接切换取值 */
+    /** 筛选的选项：每个条件（维度）都列出；取值与数量只在「其他已选条件」筛出的环境范围内统计，因此可以直接切换取值；total 是该条件在全部环境中的取值数量，用来决定排列顺序 */
     function facetOptions(envs, path) {
       const steps = path || [];
       const facets = [];
       for (const dim of tagDimensions(envs)) {
         const others = steps.filter((step) => step.name !== dim.name);
-        const scoped = tagDimensions(envs.filter((env) => matchPath(env, others))).find((d) => d.name === dim.name);
-        if (scoped && scoped.values.length) facets.push(scoped);
+        const own = steps.filter((step) => step.name === dim.name);
+        // 其他条件筛不出环境时，退回只按本条件统计，保证已选中的取值仍然显示
+        let scoped = tagDimensions(envs.filter((env) => matchPath(env, others))).find((d) => d.name === dim.name);
+        if (!scoped && own.length) scoped = tagDimensions(envs.filter((env) => matchPath(env, own))).find((d) => d.name === dim.name);
+        if (scoped && scoped.values.length) facets.push({ ...scoped, total: dim.values.length });
       }
       return facets;
     }
@@ -1294,16 +1302,31 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
       return steps;
     }
     const removeStep = (path, name) => (path || []).filter((step) => step.name !== name);
-    /** 标签筛选条：「全部」+ 每个维度的取值按钮；已选取值高亮，点一下选中，再点一下取消 */
-    function FilterBar({ options, path, onPick, onClear }) {
+    /** 收起时直接显示的筛选条件数量 */
+    const MAX_FILTER_ROWS = 3;
+    /** 标签筛选：每个条件一行（名称 + 取值按钮），按取值数量从多到少排列；默认只显示前 MAX_FILTER_ROWS 个条件，其余点「展开」；已选中的条件始终显示 */
+    function FilterBar({ options, path, onPick, onClear, expanded, onToggle }) {
+      const zh = (a, b) => a.localeCompare(b, 'zh-CN');
+      const ordered = options.slice().sort((a, b) => (b.total || 0) - (a.total || 0) || zh(a.name, b.name));
+      const isActive = (dim) => (path || []).some((step) => step.name === dim.name);
+      // 收起时显示取值最多的前 MAX_FILTER_ROWS 个条件；排在前三之外但已选中的条件顶替末位，保证生效中的筛选始终可见
+      const extra = ordered.filter((dim, index) => index >= MAX_FILTER_ROWS && isActive(dim));
+      const visible = expanded ? ordered : ordered.filter((dim, index) => index < MAX_FILTER_ROWS - extra.length || isActive(dim));
+      const hidden = ordered.length - visible.length;
       const filtered = (path || []).length > 0;
-      return h('div', { className: 'dem-filterbar', role: 'group', 'aria-label': '按标签筛选' },
-        h('button', { key: 'all', type: 'button', className: 'dem-chip' + (filtered ? '' : ' dem-chip-on'), 'aria-pressed': filtered ? 'false' : 'true', onClick: onClear }, '全部'),
-        options.map((dim) => dim.values.map((v) => {
-          const on = stepActive(path, dim.name, v.value);
-          return h('button', { key: dim.name + ':' + v.value, type: 'button', className: 'dem-chip' + (on ? ' dem-chip-on' : ''), 'aria-pressed': on ? 'true' : 'false', title: v.count + ' 个环境', onClick: () => onPick(dim.name, v.value) },
-            h('span', { className: 'dem-chip-name' }, dim.name), v.value);
-        })));
+      const collapsible = ordered.length > MAX_FILTER_ROWS;
+      return h('div', { className: 'dem-filters', role: 'group', 'aria-label': '按标签筛选' },
+        visible.map((dim) => h('div', { key: dim.name, className: 'dem-filter-row', role: 'group', 'aria-label': dim.name },
+          h('span', { className: 'dem-filter-label', title: dim.name }, dim.name),
+          h('div', { className: 'dem-filter-values' }, dim.values.map((v) => {
+            const on = stepActive(path, dim.name, v.value);
+            return h('button', { key: v.value, type: 'button', className: 'dem-chip' + (on ? ' dem-chip-on' : ''), 'aria-pressed': on ? 'true' : 'false', title: v.count + ' 个环境', onClick: () => onPick(dim.name, v.value) }, v.value);
+          })))),
+        filtered || collapsible ? h('div', { className: 'dem-filter-foot' },
+          filtered ? h('button', { type: 'button', className: 'dem-filter-clear', onClick: onClear }, '清除筛选') : null,
+          collapsible ? h('button', { type: 'button', className: 'dem-filter-more', 'aria-expanded': expanded ? 'true' : 'false', onClick: onToggle },
+            expanded ? '收起' : hidden > 0 ? '展开 ' + hidden + ' 个条件' : '展开', h(Icon, { name: 'chevron', size: 14, className: 'dem-chevron' + (expanded ? ' dem-chevron-open' : '') })) : null)
+          : null);
     }
     function EnvPage({ ctx }) {
       const [envs, setEnvs] = useState([]);
@@ -1313,6 +1336,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
       const [error, setError] = useState('');
       const [query, setQuery] = useState('');
       const [path, setPath] = useState([]); // 标签筛选：[{ name, value }]，每个名称最多一步
+      const [filtersExpanded, setFiltersExpanded] = useState(false); // 取值最多的三个条件之外的筛选条件是否展开
       const [view, setView] = useState({ kind: 'list' });
       const [showSettings, setShowSettings] = useState(false);
       const [showTypes, setShowTypes] = useState(false);
@@ -1390,7 +1414,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
         h('div', { className: 'dem-toolbar' },
           h(SearchBox, { value: query, onChange: setQuery, placeholder: '搜索名称、地址、主机、账号或标签' }),
           h('button', { type: 'button', className: 'dem-btn', disabled: !!checking.__all || !envs.length, title: '从本机测试全部环境的网络连通性（不验证账号密码）', onClick: () => runCheck() }, h(Icon, { name: 'pulse' }), checking.__all ? '测试中…' : '测试全部')),
-        facets.length ? h(FilterBar, { options: facets, path, onPick: (name, value) => setPath((prev) => (stepActive(prev, name, value) ? removeStep(prev, name) : applyStep(prev, name, value))), onClear: () => setPath([]) }) : null,
+        facets.length ? h(FilterBar, { options: facets, path, onPick: (name, value) => setPath((prev) => (stepActive(prev, name, value) ? removeStep(prev, name) : applyStep(prev, name, value))), onClear: () => setPath([]), expanded: filtersExpanded, onToggle: () => setFiltersExpanded((value) => !value) }) : null,
         error ? h('div', { className: 'dem-error', role: 'alert' }, '加载失败：', error, ' ', h('button', { type: 'button', className: 'dem-btn dem-btn-sm', onClick: reload }, '重试')) : null,
         loading && !envs.length
           ? h('div', { className: 'dem-loading' }, h('div', { className: 'dem-skeleton', style: { width: 200 } }), h('div', { className: 'dem-skeleton dem-skeleton-card' }), h('div', { className: 'dem-skeleton dem-skeleton-card' }))
