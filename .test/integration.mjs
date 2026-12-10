@@ -117,7 +117,7 @@ assert.equal(r.body.result.types[0].builtin, true); assert.equal(r.body.result.t
 assert.equal(r.body.result.types[1].builtin, false); assert.equal(r.body.result.types[1].category, 'server'); assert.deepEqual(r.body.result.types[1].required, { host: true }, 'config seed without required flags')
 r = await call('GET', '/api/env-manager/envs'); assert.equal(r.status, 200)
 assert.deepEqual(r.body.result.envs, [])
-assert.deepEqual(r.body.result.settings, { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: false, hasDefaultServerPassword: false })
+assert.deepEqual(r.body.result.settings, { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: false, hasDefaultServerPassword: false, showSidebar: true, showHeaderButton: true, revealPasswords: false })
 assert.equal(r.body.result.types.length, 2)
 // the user adds web types (what the 1.5 upgrade does automatically for in-use former builtins)
 for (const [key, label, extra] of [['admin', '管理面', {}], ['business', '业务面', {}], ['tenant', '租户面', {}], ['console', 'Web 控制台', { requireWebPassword: false }]]) {
@@ -299,6 +299,18 @@ assert.equal(creds.get('envmanager/defaults'), undefined)
 r = await call('GET', '/api/env-manager/envs/test/secrets'); assert.equal(r.body.result.accounts.admin.backend.passwordSource, 'none', 'without default, backend password is unset')
 out = JSON.parse(await run('env_settings', { serverUsername: 'ops' })); assert.equal(out.settings.serverUsername, 'ops')
 out = JSON.parse(await run('env_settings', {})); assert.equal(out.settings.serverUsername, 'ops')
+// 界面开关（DSH 设置 → 环境管理）：持久化；默认全部显示入口、密码不直接显示明文
+const flags = (s) => ({ showSidebar: s.showSidebar, showHeaderButton: s.showHeaderButton, revealPasswords: s.revealPasswords, backendUsername: s.backendUsername })
+r = await call('GET', '/api/env-manager/settings'); assert.deepEqual(flags(r.body.result.settings), { showSidebar: true, showHeaderButton: true, revealPasswords: false, backendUsername: 'svc' }, 'flags returned alongside the account settings')
+r = await call('POST', '/api/env-manager/settings', { revealPasswords: true, showSidebar: false })
+assert.deepEqual(flags(r.body.result.settings), { showSidebar: false, showHeaderButton: true, revealPasswords: true, backendUsername: 'svc' })
+r = await call('GET', '/api/env-manager/settings'); assert.deepEqual(flags(r.body.result.settings), { showSidebar: false, showHeaderButton: true, revealPasswords: true, backendUsername: 'svc' }, 'flags persist')
+r = await call('POST', '/api/env-manager/settings', { showSidebar: true }); assert.equal(r.body.result.settings.showSidebar, true, 'an omitted flag keeps its value, a submitted flag is applied')
+r = await call('GET', '/api/env-manager/settings'); assert.equal(r.body.result.settings.revealPasswords, true)
+r = await call('POST', '/api/env-manager/settings', { showHeaderButton: 'yes' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'env/invalid-input'); assert.match(r.body.error, /必须是开关值/)
+out = JSON.parse(await run('env_settings', {})); assert.equal('showSidebar' in out.settings, false, 'tool output carries the account settings only'); assert.equal('revealPasswords' in out.settings, false)
+out = JSON.parse(await run('env_list', {})); assert.equal('revealPasswords' in out.settings, false, 'env_list output carries no UI switches')
+r = await call('POST', '/api/env-manager/settings', { revealPasswords: false }); assert.deepEqual(flags(r.body.result.settings), { showSidebar: true, showHeaderButton: true, revealPasswords: false, backendUsername: 'svc' })
 console.log('✓ env_settings / /settings')
 
 // type management: edit builtins (label + required), add / delete custom types, protection rules

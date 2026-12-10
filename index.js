@@ -127,6 +127,10 @@ export const settingsSchema = z.object({
   webUsername: z.string().min(1),
   backendUsername: z.string().min(1),
   serverUsername: z.string().min(1).optional(),
+  // 界面开关（DSH 设置 → 环境管理）：侧边栏入口、会话顶部按钮、密码是否直接显示明文
+  showSidebar: z.boolean().optional(),
+  showHeaderButton: z.boolean().optional(),
+  revealPasswords: z.boolean().optional(),
 }).strict()
 
 /** 环境内容类型（自定义类型可增删；内置类型的名称 / 必填项可改，删除时保留一行 deleted 标记，便于恢复且不会在重启时被重新补入） */
@@ -1126,6 +1130,9 @@ export function createStore(ctx, types = [...BUILTIN_TYPES], extra = []) {
       webUsername: stored?.webUsername || DEFAULT_SETTINGS.webUsername,
       backendUsername: stored?.backendUsername || DEFAULT_SETTINGS.backendUsername,
       serverUsername: stored?.serverUsername || DEFAULT_SETTINGS.serverUsername,
+      showSidebar: stored?.showSidebar !== false,
+      showHeaderButton: stored?.showHeaderButton !== false,
+      revealPasswords: stored?.revealPasswords === true,
     }
   }
 
@@ -1136,6 +1143,12 @@ export function createStore(ctx, types = [...BUILTIN_TYPES], extra = []) {
       hasDefaultBackendPassword: Boolean(defaults.backendPassword),
       hasDefaultServerPassword: Boolean(defaults.serverPassword),
     }
+  }
+
+  /** 工具输出中的默认账号：不含界面开关（开关只用于图形界面） */
+  async function accountSettings() {
+    const { showSidebar, showHeaderButton, revealPasswords, ...accounts } = await viewSettings()
+    return accounts
   }
 
   async function saveSettings(input) {
@@ -1149,7 +1162,17 @@ export function createStore(ctx, types = [...BUILTIN_TYPES], extra = []) {
       const value = cleanOptional(input[key])
       return value || DEFAULT_SETTINGS[key]
     }
-    const next = { webUsername: pick('webUsername'), backendUsername: pick('backendUsername'), serverUsername: pick('serverUsername') }
+    const pickFlag = (key, label) => {
+      if (input[key] === undefined) return current[key]
+      if (typeof input[key] !== 'boolean') throw new EnvError('env/invalid-input', `「${label}」必须是开关值（true / false）。`)
+      return input[key]
+    }
+    const next = {
+      webUsername: pick('webUsername'), backendUsername: pick('backendUsername'), serverUsername: pick('serverUsername'),
+      showSidebar: pickFlag('showSidebar', '显示侧边栏入口'),
+      showHeaderButton: pickFlag('showHeaderButton', '显示会话顶部按钮'),
+      revealPasswords: pickFlag('revealPasswords', '密码直接显示明文'),
+    }
     settingsSchema.parse(next)
     await t.put(SETTINGS_KEY, next)
     if (input.backendPassword !== undefined || input.serverPassword !== undefined) {
@@ -1276,7 +1299,7 @@ export function createStore(ctx, types = [...BUILTIN_TYPES], extra = []) {
     types: () => typesView(currentTypes),
     typeState,
     list, get, secrets, save, setComponent, removeComponent, remove,
-    getSettings, viewSettings, saveSettings,
+    getSettings, viewSettings, accountSettings, saveSettings,
     saveType, deleteType, restoreType,
     check: async (rawId) => checkEnv(await get(rawId)),
     checkAll: async () => Promise.all((await list()).map((env) => checkEnv(env))),
@@ -1353,7 +1376,7 @@ function registerTools(ctx, store) {
     isConcurrencySafe: () => true,
     presentCall: () => ({ card: 'generic', title: '查看环境列表', kind: 'read' }),
     async execute() {
-      const [envs, settings] = await Promise.all([store.list(), store.viewSettings()])
+      const [envs, settings] = await Promise.all([store.list(), store.accountSettings()])
       return toJson({ envs, settings, types: store.types() })
     },
   })
@@ -1367,7 +1390,7 @@ function registerTools(ctx, store) {
     presentCall: (args) => ({ card: 'generic', title: `查看环境 ${args.id}`, kind: 'read' }),
     async execute(args) {
       const view = await store.get(args.id, { reveal: args.revealSecrets === true })
-      return toJson({ env: view, settings: await store.viewSettings(), types: store.types() })
+      return toJson({ env: view, settings: await store.accountSettings(), types: store.types() })
     },
   })
 
@@ -1519,8 +1542,8 @@ function registerTools(ctx, store) {
     presentCall: (args) => ({ card: 'generic', title: '默认账号', kind: 'other', rawInput: maskSecrets(args) }),
     async execute(args) {
       const hasChange = ['webUsername', 'backendUsername', 'serverUsername', 'backendPassword', 'serverPassword'].some((key) => args[key] !== undefined)
-      const settings = hasChange ? await store.saveSettings(args) : await store.viewSettings()
-      return toJson({ settings })
+      if (hasChange) await store.saveSettings(args)
+      return toJson({ settings: await store.accountSettings() })
     },
   })
 

@@ -2,6 +2,7 @@
  * 环境管理 GUI：
  *   - 整页主面板（main slot，id = env-manager）+ 左侧导航入口（sidebar.panellist）
  *   - 右侧栏标签页（kind = env-manager）+ 会话标题栏「环境」按钮
+ *   - DSH 设置窗口 → 环境管理：侧边栏入口 / 会话顶部按钮的显示开关，密码是否直接显示明文
  * 数据模型：一个环境 = 基本信息（名称 / 版本 / 标签 / 备注 / 版本历史）+ 若干「环境内容」组件，
  *   组件类型来自可扩展的类型表（内置：管理面 admin、业务面 business、租户面 tenant、Web 控制台 console、主机 server）。
  *   web 类组件：地址（IP:端口 / 域名自动补 http://）+ Web 登录账号 + 后端账号，可关联同环境的主机；
@@ -29,7 +30,7 @@ window.__ModuleLoader__.load({
     const KIND_SHORT = { web: 'Web', backend: '后端', server: '系统账号' };
     // 密码来源：custom 自定义；config 默认密码；none 未设置（Web 密码不在应用之间继承）
     const SOURCE_LABEL = { config: '默认', none: '未设置' };
-    const DEFAULT_SETTINGS = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root' };
+    const DEFAULT_SETTINGS = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', showSidebar: true, showHeaderButton: true, revealPasswords: false };
     // 类型的必填项（与 Host 端 DEFAULT_REQUIRED 一致；实际以 Host 返回的 types[].required 为准）
     // 账号类开关 = 要求显式填写（默认账号不算）；密码类开关 = 必须有生效密码（默认密码也算）
     const DEFAULT_REQUIRED = { web: { url: true, webPassword: true }, server: { host: true } };
@@ -84,7 +85,7 @@ window.__ModuleLoader__.load({
     // 注意：--dsw-alias-brand-primary 在浅色主题下是黑色、深色主题下是白色（单色主按钮），
     //       按钮文字必须用 --dsw-alias-label-primary-foreground，链接用 --dsw-alias-link。
     // ---------------------------------------------------------------------------
-    const SCOPES = ['.dem-page', '.dem-panel', '.dem-header-btn', '.dem-dialog'];
+    const SCOPES = ['.dem-page', '.dem-panel', '.dem-header-btn', '.dem-dialog', '.dem-settings'];
     const SCOPE = SCOPES.join(',');
     const under = (suffix) => SCOPES.map((s) => s + ' ' + suffix).join(',');
     const CSS = `
@@ -301,6 +302,18 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-tl-note{color:var(--dem-text-2);margin-top:2px;font-size:12px}
 .dem-tl-time{color:var(--dem-caption);font-size:12px;font-variant-numeric:tabular-nums}
 
+/* DSH 设置窗口 → 环境管理（开关行与 DSH 设置页的行样式一致） */
+.dem-settings{width:100%;min-width:0;color:var(--dem-text);font-size:14px;line-height:20px}
+.dem-setting-row{display:flex;justify-content:space-between;align-items:center;gap:24px;padding:16px 0;border-bottom:.5px solid var(--dem-border)}
+.dem-setting-row:last-child{border-bottom:none}
+.dem-setting-name{min-width:0;overflow-wrap:anywhere}
+.dem-settings .dem-error{margin:0 0 12px}
+.dem-switch{appearance:none;-webkit-appearance:none;flex:0 0 auto;width:36px;height:20px;margin:0;border-radius:10px;border:1px solid var(--dem-border-strong);background:var(--dem-hover-solid);position:relative;cursor:pointer;transition:background .15s,border-color .15s}
+.dem-switch::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--dem-text);transition:transform .15s}
+.dem-switch:checked{background:var(--dem-primary);border-color:var(--dem-primary)}
+.dem-switch:checked::after{transform:translateX(16px);background:var(--dem-on-primary)}
+.dem-switch:disabled{opacity:.5;cursor:default}
+
 /* 表单 */
 .dem-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px}
 .dem-field{display:flex;flex-direction:column;gap:6px;min-width:0}
@@ -511,6 +524,9 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
       env: ['M2.5 3h11', 'M2.5 8h11', 'M2.5 13h11', 'M5 1.5v3', 'M11 6.5v3', 'M7 11.5v3'],
       types: ['M2.5 4h11', 'M2.5 8h11', 'M2.5 12h5', 'M10 12l1.5 1.5L14.5 10'],
       gear: ['M8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z', 'M6.8 1.8h2.4l.3 1.5a4.8 4.8 0 0 1 1.3.8l1.5-.5 1.2 2.1-1.1 1a4.9 4.9 0 0 1 0 1.6l1.1 1-1.2 2.1-1.5-.5a4.8 4.8 0 0 1-1.3.8l-.3 1.5H6.8l-.3-1.5a4.8 4.8 0 0 1-1.3-.8l-1.5.5-1.2-2.1 1.1-1a4.9 4.9 0 0 1 0-1.6l-1.1-1 1.2-2.1 1.5.5a4.8 4.8 0 0 1 1.3-.8z'],
+      // 账号 / 密码：用于区分「复制账号」与「复制密码」
+      user: ['M8 7.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z', 'M2.8 13.8a5.2 5.2 0 0 1 10.4 0'],
+      key: ['M5.5 9.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M7.7 7.7L13.5 13.5', 'M11 11l1.6-1.6', 'M9 9l1.4-1.4'],
     };
     function Icon({ name, size = 14, className }) {
       const paths = ICONS[name] || [];
@@ -534,7 +550,8 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
           hint ? h('span', { className: 'dem-field-hint' }, hint) : null),
         children);
     }
-    function CopyButton({ text, onCopy, title = '复制' }) {
+    /** 复制按钮：默认仅图标；传入 label 时为「图标 + 文字」按钮。icon 区分复制内容（账号 = user，密码 = key，其他 = copy） */
+    function CopyButton({ text, onCopy, title = '复制', icon = 'copy', label }) {
       const [state, setState] = useState('idle');
       const timer = useRef(null);
       useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
@@ -545,41 +562,51 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
         if (timer.current) clearTimeout(timer.current);
         timer.current = setTimeout(() => setState('idle'), 1200);
       };
-      return h('button', { type: 'button', className: 'dem-iconbtn', title: state === 'ok' ? '已复制' : state === 'fail' ? '复制失败' : title, 'aria-label': title, onClick: run },
-        h(Icon, { name: state === 'ok' ? 'check' : state === 'fail' ? 'close' : 'copy' }));
+      const name = state === 'ok' ? 'check' : state === 'fail' ? 'close' : icon;
+      const tip = state === 'ok' ? '已复制' : state === 'fail' ? '复制失败' : title;
+      if (label) return h('button', { type: 'button', className: 'dem-btn dem-btn-sm dem-copy-btn', title: tip, 'aria-label': title, onClick: run }, h(Icon, { name }), label);
+      return h('button', { type: 'button', className: 'dem-iconbtn', title: tip, 'aria-label': title, onClick: run }, h(Icon, { name }));
     }
     /** 来源徽章：仅继承 / 默认来源显示 */
     function SourceBadge({ source }) {
       const label = SOURCE_LABEL[source];
       return label ? h('span', { className: 'dem-src', title: '密码来源：' + label }, label) : null;
     }
-    /** 密码值：掩码 / 显示 / 复制；accounts 形状 { [组件 key]: { web|backend|server: {...} } } */
-    function SecretValue({ account, kind, plane, accounts, revealed, loading, onToggle, onCopy }) {
+    /** 密码值：掩码 / 显示 / 复制；accounts 形状 { [组件 key]: { web|backend|server: {...} } }
+     *  revealAll（设置中开启「密码直接显示明文」）：不显示「显示 / 隐藏」按钮；labelled：按钮带文字（详情页） */
+    function SecretValue({ account, kind, plane, accounts, revealed, loading, onToggle, onCopy, revealAll, labelled }) {
       if (!account || !account.hasPassword) return h('span', { className: 'dem-secret' }, h('span', { className: 'dem-muted dem-secret-value' }, '未设置'));
       const entry = (accounts && accounts[plane] && accounts[plane][kind]) || {};
       const inherited = account.passwordSource && account.passwordSource !== 'custom';
+      const eyeTitle = revealed ? '隐藏密码' : '显示密码';
       return h('span', { className: 'dem-secret' },
-        h('span', { className: 'dem-secret-value ' + (revealed ? '' : 'dem-masked') }, revealed ? (entry.password || '—') : '••••••••'),
-        h('button', { type: 'button', className: 'dem-iconbtn', title: revealed ? '隐藏密码' : '显示密码', 'aria-label': revealed ? '隐藏密码' : '显示密码', disabled: loading, onClick: onToggle }, h(Icon, { name: revealed ? 'eyeOff' : 'eye' })),
-        h(CopyButton, { title: '复制密码', onCopy: () => onCopy(kind, plane) }),
+        h('span', { className: 'dem-secret-value ' + (revealed ? '' : 'dem-masked') }, revealed ? (entry.password || (loading ? '••••••••' : '—')) : '••••••••'),
+        revealAll ? null : labelled
+          ? h('button', { type: 'button', className: 'dem-btn dem-btn-sm', title: eyeTitle, 'aria-label': eyeTitle, disabled: loading, onClick: onToggle }, h(Icon, { name: revealed ? 'eyeOff' : 'eye' }), eyeTitle)
+          : h('button', { type: 'button', className: 'dem-iconbtn', title: eyeTitle, 'aria-label': eyeTitle, disabled: loading, onClick: onToggle }, h(Icon, { name: revealed ? 'eyeOff' : 'eye' })),
+        h(CopyButton, { title: '复制密码', icon: 'key', label: labelled ? '复制密码' : undefined, onCopy: () => onCopy(kind, plane) }),
         inherited ? h(SourceBadge, { source: account.passwordSource }) : null);
     }
-    /** 懒加载生效密码；仅在用户点击「显示 / 复制」时请求。每个账号行独立显示：revealed = { [组件 key]: { [账号类型]: true } } */
-    function useAccounts(env) {
+    /** 生效密码：默认懒加载（点击「显示 / 复制」时才请求）；revealAll = true（设置中开启「密码直接显示明文」）时进入即加载并全部显示。
+     *  revealed = { [组件 key]: { [账号类型]: true } } */
+    function useAccounts(env, revealAll) {
       const [accounts, setAccounts] = useState({});
       const [revealed, setRevealed] = useState({});
       const [loading, setLoading] = useState(false);
       const [error, setError] = useState('');
+      const [loadedFor, setLoadedFor] = useState(null);
       const id = env && env.id;
-      useEffect(() => { setAccounts({}); setRevealed({}); setError(''); }, [id]);
+      // 切换环境：同步清空上一个环境已加载的密码
+      if (loadedFor !== null && loadedFor !== id) { setAccounts({}); setRevealed({}); setError(''); setLoadedFor(null); }
       const ensure = useCallback(async () => {
-        if (Object.keys(accounts).length) return accounts;
+        if (loadedFor === id) return accounts;
         setLoading(true); setError('');
-        try { const all = await getAccounts(id); setAccounts(all || {}); return all || {}; }
+        try { const all = await getAccounts(id); setAccounts(all || {}); setLoadedFor(id); return all || {}; }
         catch (e) { setError(e.message || String(e)); return null; }
         finally { setLoading(false); }
-      }, [id, accounts]);
-      const isRevealed = useCallback((kind, plane) => !!(revealed[plane] && revealed[plane][kind]), [revealed]);
+      }, [id, accounts, loadedFor]);
+      useEffect(() => { if (revealAll) ensure(); }, [revealAll, ensure]);
+      const isRevealed = useCallback((kind, plane) => (revealAll ? true : !!(revealed[plane] && revealed[plane][kind])), [revealed, revealAll]);
       const toggle = useCallback(async (kind, plane) => {
         const on = !!(revealed[plane] && revealed[plane][kind]);
         if (on) { setRevealed((prev) => ({ ...prev, [plane]: { ...(prev[plane] || {}), [kind]: false } })); return; }
@@ -592,19 +619,19 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
         if (!value) { setError('该环境未保存此密码'); return false; }
         return copyText(value);
       }, [ensure]);
-      return { accounts, error, setError, isRevealed, toggle, copy, loading };
+      return { accounts, error, setError, isRevealed, toggle, copy, loading, revealAll: !!revealAll };
     }
-    /** 单个账号块（Web 登录 / 后端账号 / 系统账号）：账号 + 复制 + 来源徽章，密码 + 显示/复制 */
-    function AccountBlock({ title, kind, plane, data, accounts, revealed, loading, onToggle, onCopy, onCopyUsername }) {
+    /** 单个账号块（Web 登录 / 后端账号 / 系统账号）：账号 + 复制 + 来源徽章，密码 + 显示/复制；labelled = 按钮带文字（详情页） */
+    function AccountBlock({ title, kind, plane, data, accounts, revealed, loading, onToggle, onCopy, onCopyUsername, revealAll, labelled }) {
       const acc = data || {};
       return h('div', { className: 'dem-account' },
         h('div', { className: 'dem-account-title' }, title),
         h('div', { className: 'dem-account-row' }, h('span', { className: 'dem-account-label' }, '账号'),
           acc.username
-            ? h('span', { className: 'dem-secret' }, h('span', { className: 'dem-secret-value' }, acc.username), acc.usernameSource === 'default' ? h(SourceBadge, { source: 'config' }) : null, onCopyUsername ? h(CopyButton, { title: '复制账号', onCopy: () => onCopyUsername(acc.username) }) : null)
+            ? h('span', { className: 'dem-secret' }, h('span', { className: 'dem-secret-value' }, acc.username), acc.usernameSource === 'default' ? h(SourceBadge, { source: 'config' }) : null, onCopyUsername ? h(CopyButton, { title: '复制账号', icon: 'user', label: labelled ? '复制账号' : undefined, onCopy: () => onCopyUsername(acc.username) }) : null)
             : h('span', { className: 'dem-muted' }, '未设置')),
         h('div', { className: 'dem-account-row' }, h('span', { className: 'dem-account-label' }, '密码'),
-          h(SecretValue, { account: acc, kind, plane, accounts, revealed, loading, onToggle, onCopy })));
+          h(SecretValue, { account: acc, kind, plane, accounts, revealed, loading, onToggle, onCopy, revealAll, labelled })));
     }
     function VersionTimeline({ env }) {
       const history = (env && env.versionHistory) || [];
@@ -642,10 +669,9 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
           : h('span', { className: 'dem-muted' }, '无密码'),
         acc.hasPassword && acc.passwordSource !== 'custom' ? h(SourceBadge, { source: acc.passwordSource }) : null,
         sec ? h('span', { className: 'dem-acct-actions' },
-          username ? h(CopyButton, { title: '复制账号', onCopy: () => copyText(username) }) : null,
-          acc.hasPassword ? [
-            h('button', { key: 'eye', type: 'button', className: 'dem-iconbtn dem-iconbtn-sm', title: revealed ? '隐藏密码' : '显示密码', 'aria-label': revealed ? '隐藏密码' : '显示密码', disabled: sec.loading, onClick: () => sec.toggle(kind, plane) }, h(Icon, { name: revealed ? 'eyeOff' : 'eye' })),
-            h(CopyButton, { key: 'pw', title: '复制密码', onCopy: () => sec.copy(kind, plane) })] : null) : null);
+          username ? h(CopyButton, { title: '复制账号', icon: 'user', onCopy: () => copyText(username) }) : null,
+          acc.hasPassword && !sec.revealAll ? h('button', { key: 'eye', type: 'button', className: 'dem-iconbtn dem-iconbtn-sm', title: revealed ? '隐藏密码' : '显示密码', 'aria-label': revealed ? '隐藏密码' : '显示密码', disabled: sec.loading, onClick: () => sec.toggle(kind, plane) }, h(Icon, { name: revealed ? 'eyeOff' : 'eye' })) : null,
+          acc.hasPassword ? h(CopyButton, { key: 'pw', title: '复制密码', icon: 'key', onCopy: () => sec.copy(kind, plane) }) : null) : null);
     }
     function HostChip({ host }) {
       if (!host) return null;
@@ -730,10 +756,10 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
         (c.links || []).length ? h('span', { className: 'dem-acct' }, '运行 ', c.links.map((l) => h('span', { key: l.key, className: 'dem-badge dem-badge-tag', title: l.key }, l.typeLabel + (l.name ? '「' + l.name + '」' : '')))) : null));
       return h('div', { className: 'dem-comp-row' }, c.name ? h('span', { className: 'dem-comp-alias dem-muted' }, '「' + c.name + '」') : null, rows);
     }
-    function EnvCard({ env, types, onOpen, onOpenInApp, onOpenDetail, onEdit, onDeleted, compact: compactMode, check, checking, onCheck }) {
+    function EnvCard({ env, types, onOpen, onOpenInApp, onOpenDetail, onEdit, onDeleted, compact: compactMode, check, checking, onCheck, revealPasswords }) {
       const [confirm, setConfirm] = useState(false);
       const [error, setError] = useState('');
-      const sec = useAccounts(env);
+      const sec = useAccounts(env, revealPasswords);
       const components = (env && env.components) || [];
       const remove = async () => {
         try { await deleteEnv(env.id); setError(''); setConfirm(false); if (onDeleted) onDeleted(env.id); }
@@ -774,7 +800,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
       const result = check && Array.isArray(check.results) ? check.results.find((r) => r.key === c.key) : undefined;
       const name = h('span', { className: 'dem-comp-name' }, h('span', { className: 'dem-dot ' + dotClass(types, c) }), typeLabel(types, c), c.name ? h('span', { className: 'dem-muted' }, '「' + c.name + '」') : null);
       const keyTag = h('span', { className: 'dem-comp-key' }, c.key);
-      const accountProps = (kind) => ({ accounts: sec.accounts, revealed: sec.isRevealed(kind, c.key), loading: sec.loading, onToggle: () => sec.toggle(kind, c.key), onCopy: sec.copy, onCopyUsername: (text) => copyText(text) });
+      const accountProps = (kind) => ({ accounts: sec.accounts, revealed: sec.isRevealed(kind, c.key), loading: sec.loading, onToggle: () => sec.toggle(kind, c.key), onCopy: sec.copy, onCopyUsername: (text) => copyText(text), revealAll: sec.revealAll, labelled: true });
       const urlRow = (url, label, openLabel) => h('div', { className: 'dem-comp-url-row' },
         h('span', { className: 'dem-account-label' }, label || '地址'),
         h('a', { className: 'dem-url', href: url, target: '_blank', rel: 'noopener noreferrer', title: url, onClick: (event) => { event.preventDefault(); onOpen(url); } }, url),
@@ -819,8 +845,8 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
           h('span', { className: 'dem-account-label' }, '运行内容'),
           h('span', { className: 'dem-row dem-grow', style: { flexWrap: 'wrap', gap: 6 } }, links.map((l) => h('span', { key: l.key, className: 'dem-badge dem-badge-tag', title: l.key }, l.typeLabel + (l.name ? '「' + l.name + '」' : ''), h('span', { className: 'dem-id', style: { marginLeft: 6 } }, l.key))))) : null);
     }
-    function EnvDetail({ env, types, onBack, onEdit, onDeleted, onOpen, onOpenInApp, check, checking, onCheck }) {
-      const sec = useAccounts(env);
+    function EnvDetail({ env, types, onBack, onEdit, onDeleted, onOpen, onOpenInApp, check, checking, onCheck, revealPasswords }) {
+      const sec = useAccounts(env, revealPasswords);
       const [confirm, setConfirm] = useState(false);
       const [error, setError] = useState('');
       const components = env.components || [];
@@ -1395,7 +1421,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
         if (current) {
           return h('div', { className: 'dem-page' }, h('div', { className: 'dem-page-inner' },
             view.kind === 'detail'
-              ? h(EnvDetail, { env: current, types, onBack: () => setView({ kind: 'list' }), onEdit: () => setView({ kind: 'edit', id: current.id }), onDeleted: () => { setView({ kind: 'list' }); reload(); }, onOpen: openExternal, onOpenInApp: openInApp, check: checks[current.id], checking: !!checking[current.id], onCheck: () => runCheck(current.id) })
+              ? h(EnvDetail, { env: current, types, onBack: () => setView({ kind: 'list' }), onEdit: () => setView({ kind: 'edit', id: current.id }), onDeleted: () => { setView({ kind: 'list' }); reload(); }, onOpen: openExternal, onOpenInApp: openInApp, check: checks[current.id], checking: !!checking[current.id], onCheck: () => runCheck(current.id), revealPasswords: !!settings.revealPasswords })
               : h(EnvForm, { initial: current, settings, types, onSaved: async (env) => { await reload(); setView({ kind: 'detail', id: env.id }); }, onCancel: () => setView({ kind: 'detail', id: current.id }) })), dialog);
         }
         if (loading) return h('div', { className: 'dem-page' }, h('div', { className: 'dem-page-inner' }, h('div', { className: 'dem-loading' }, h('div', { className: 'dem-skeleton', style: { width: 160 } }), h('div', { className: 'dem-skeleton dem-skeleton-card' }))));
@@ -1432,8 +1458,8 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
               h('div', { style: { marginTop: 16 } }, h('button', { type: 'button', className: 'dem-btn dem-btn-primary', onClick: () => setView({ kind: 'new' }) }, h(Icon, { name: 'plus' }), '新建环境')))
             : filtered.length === 0
               ? h('div', { className: 'dem-empty' }, h('div', { className: 'dem-empty-title' }, '没有匹配的环境'), h('div', null, '换个关键词或分类试试'))
-              : h('div', { className: 'dem-grid' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload, check: checks[env.id], checking: !!checking[env.id], onCheck: () => runCheck(env.id) }))),
-        h('div', { className: 'dem-hint' }, '环境由若干「内容」组成：Web 应用 / 系统（管理面、业务面等，类型可在「类型管理」中增删）填地址与账号密码，地址可直接输入 IP:端口；主机填 IP / 域名与系统账号，可复制登录命令，Web 应用可关联「所在主机」。账号规则：Web 账号默认 ' + settings.webUsername + '，后端账号默认 ' + settings.backendUsername + '，主机系统账号默认 ' + settings.serverUsername + '；Web 密码各应用单独设置、互不继承，后端密码 / 主机密码留空时使用「默认账号」中的默认密码。密码保存在 DSH 凭据库中，仅点击「显示」或「复制」时读取。对话中可用 /env 或 env_* 工具查询与修改。')), dialog);
+              : h('div', { className: 'dem-grid' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload, check: checks[env.id], checking: !!checking[env.id], onCheck: () => runCheck(env.id), revealPasswords: !!settings.revealPasswords }))),
+        h('div', { className: 'dem-hint' }, '环境由若干「内容」组成：Web 应用 / 系统（管理面、业务面等，类型可在「类型管理」中增删）填地址与账号密码，地址可直接输入 IP:端口；主机填 IP / 域名与系统账号，可复制登录命令，Web 应用可关联「所在主机」。账号规则：Web 账号默认 ' + settings.webUsername + '，后端账号默认 ' + settings.backendUsername + '，主机系统账号默认 ' + settings.serverUsername + '；Web 密码各应用单独设置、互不继承，后端密码 / 主机密码留空时使用「默认账号」中的默认密码。密码保存在 DSH 凭据库中，' + (settings.revealPasswords ? '已按 DSH 设置中的「密码直接显示明文」直接显示。' : '仅点击「显示」或「复制」时读取。') + '对话中可用 /env 或 env_* 工具查询与修改。')), dialog);
     }
     function EnvPanel({ ctx }) {
       const [envs, setEnvs] = useState([]);
@@ -1472,10 +1498,61 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
         error ? h('div', { className: 'dem-error', role: 'alert' }, '加载失败：', error) : null,
         loading ? h('div', { className: 'dem-loading' }, h('div', { className: 'dem-skeleton', style: { height: 120 } }), h('div', { className: 'dem-skeleton', style: { height: 120 } })) : null,
         !loading && !envs.length ? h('div', { className: 'dem-empty' }, h('div', { className: 'dem-empty-title' }, '还没有环境'), h('div', { style: { marginTop: 12 } }, h('button', { type: 'button', className: 'dem-btn dem-btn-primary', onClick: () => setEditing('new') }, h(Icon, { name: 'plus' }), '新建环境'))) : null,
-        h('div', { className: 'dem-grid dem-grid-1' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, compact: true, onOpen: (url) => jump(ctx, url, true), onOpenInApp: (url) => jump(ctx, url, false), onOpenDetail: () => openMainPage(ctx), onEdit: () => setEditing(env), onDeleted: reload }))),
+        h('div', { className: 'dem-grid dem-grid-1' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, compact: true, onOpen: (url) => jump(ctx, url, true), onOpenInApp: (url) => jump(ctx, url, false), onOpenDetail: () => openMainPage(ctx), onEdit: () => setEditing(env), onDeleted: reload, revealPasswords: !!settings.revealPasswords }))),
         h('div', { className: 'dem-hint', style: { marginTop: 12 } }, '默认账号 Web ' + settings.webUsername + ' / 后端 ' + settings.backendUsername + ' / 主机 ' + settings.serverUsername + '。点击「完整页面」查看详情、账号密码与版本历史。'));
     }
+    // ---------------------------------------------------------------------------
+    // 界面开关（DSH 设置窗口 → 环境管理）：侧边栏入口 / 会话顶部按钮 / 密码直接显示明文
+    // ---------------------------------------------------------------------------
+    const UI_KEYS = ['showSidebar', 'showHeaderButton', 'revealPasswords'];
+    const UI_LABELS = { showSidebar: '显示侧边栏入口', showHeaderButton: '显示会话顶部按钮', revealPasswords: '密码直接显示明文' };
+    let uiSettings = null; // 读取到设置前为 null：入口是否显示以已保存的设置为准
+    const uiListeners = new Set();
+    const getUi = () => uiSettings || DEFAULT_SETTINGS;
+    const setUi = (settings) => {
+      uiSettings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+      uiListeners.forEach((fn) => { try { fn(); } catch (error) { /* 单个监听器出错不影响其他 */ } });
+    };
+    const subscribeUi = (fn) => { uiListeners.add(fn); return () => { uiListeners.delete(fn); }; };
+    const useUi = React.useSyncExternalStore ? () => React.useSyncExternalStore(subscribeUi, getUi, getUi) : () => getUi();
+    /** DSH 设置页使用的开关控件（跟随 DSH 主题）；取不到时回退为内置样式的开关 */
+    const getSwitch = () => {
+      try { const mod = require('@deepseek-ai/dsh-client-ui-primitives'); return (mod && mod.Switch) || null; } catch (error) { return null; }
+    };
+    /** DSH 设置窗口中的「环境管理」页 */
+    function SettingsSection() {
+      const ui = useUi();
+      const [loaded, setLoaded] = useState(uiSettings !== null);
+      const [busy, setBusy] = useState('');
+      const [error, setError] = useState('');
+      useEffect(() => {
+        let alive = true;
+        getSettings().then((settings) => { if (alive) { setUi(settings); setLoaded(true); } }, (e) => { if (alive) { setError(e.message || String(e)); setLoaded(true); } });
+        return () => { alive = false; };
+      }, []);
+      const setFlag = (key) => async (value) => {
+        setBusy(key); setError('');
+        try { setUi(await saveSettings({ [key]: value })); }
+        catch (e) { setError(e.message || String(e)); }
+        finally { setBusy(''); }
+      };
+      const Switch = getSwitch();
+      return h('div', { className: 'dem-settings' },
+        error ? h('div', { className: 'dem-error', role: 'alert' }, error) : null,
+        UI_KEYS.map((key) => {
+          const props = { checked: !!ui[key], disabled: !loaded || busy === key, label: UI_LABELS[key], onChange: (value) => setFlag(key)(typeof value === 'boolean' ? value : !!(value && value.target && value.target.checked)) };
+          return h('div', { key, className: 'dem-setting-row' },
+            h('span', { className: 'dem-setting-name' }, UI_LABELS[key]),
+            Switch ? h(Switch, props) : h('input', { ...props, type: 'checkbox', className: 'dem-switch' }));
+        }));
+    }
+    /** 设置窗口左侧导航中「环境管理」的图标 */
+    function SectionIcon({ size = 16 }) {
+      return h(PanelIcon, { size });
+    }
     function OpenButton({ ctx }) {
+      const ui = useUi();
+      if (ui.showHeaderButton === false) return null;
       return h('button', { type: 'button', className: 'dem-btn dem-header-btn', title: '环境管理', onClick: () => openMainPage(ctx) }, h(PanelIcon, { size: 14 }), '环境');
     }
 
@@ -1484,7 +1561,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
     // ---------------------------------------------------------------------------
     return {
       inject: ['slots', 'layout'],
-      __internals: { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, AccountSummary, matchPath, applyStep, removeStep, stepActive, facetOptions, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, parseTag, tagDimensions, hasTag, jump, jumpInAppFromPage, backToConversation, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, checkEnv, checkAll, overallOf, checkDetail, CheckBadge, CheckLine, checkDot, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES },
+      __internals: { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, SettingsSection, SectionIcon, CopyButton, SecretValue, AccountSummary, useUi, setUi, getUi, UI_KEYS, UI_LABELS, matchPath, applyStep, removeStep, stepActive, facetOptions, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, parseTag, tagDimensions, hasTag, jump, jumpInAppFromPage, backToConversation, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getSettings, getTypes, saveType, deleteType, restoreType, checkEnv, checkAll, overallOf, checkDetail, CheckBadge, CheckLine, checkDot, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES },
       apply(ctx) {
         const effect = (label, fn) => ctx.effect(() => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {}; }, label);
         effect('env-manager: 样式', () => {
@@ -1496,7 +1573,27 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
           return () => style.remove();
         });
         effect('env-manager: 主面板', () => ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID, inject: () => ({ ctx }) }, EnvPage)));
-        effect('env-manager: 导航入口', () => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 20, label: () => '环境管理' }, PanelIcon)));
+        // 导航入口按「显示侧边栏入口」开关动态注册 / 注销
+        let offNav = null;
+        const mountNav = () => {
+          if (offNav) { offNav(); offNav = null; }
+          if (uiSettings === null || getUi().showSidebar === false) return;
+          offNav = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 20, label: () => '环境管理' }, PanelIcon));
+        };
+        effect('env-manager: 导航入口', () => {
+          mountNav();
+          const unsubscribe = subscribeUi(mountNav);
+          return () => { unsubscribe(); if (offNav) { offNav(); offNav = null; } };
+        });
+        effect('env-manager: 界面开关', () => { getSettings().then(setUi, () => setUi(DEFAULT_SETTINGS)); });
+        // DSH 设置窗口 → 环境管理（旧版 DSH 没有这两个插槽时跳过）
+        effect('env-manager: 设置页', () => {
+          const offs = [
+            ['settings.section', () => ctx.slots.register({ name: 'settings.section', id: PANEL_ID, order: 100, label: () => '环境管理' }, SettingsSection)],
+            ['settings.section.icon', () => ctx.slots.register({ name: 'settings.section.icon', id: PANEL_ID }, SectionIcon)],
+          ].map(([slot, register]) => { try { return ctx.slots.inject(slot, register); } catch (error) { return null; } }).filter((off) => typeof off === 'function');
+          return () => offs.forEach((off) => off());
+        });
         const withSidebar = (scoped) => {
           effect('env-manager: 右侧栏标签', () => scoped.sidebarRightTabs.register({
             id: PKG, kind: KIND, priority: 'extension', title: () => '环境管理',

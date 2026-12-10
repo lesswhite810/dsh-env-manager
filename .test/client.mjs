@@ -129,7 +129,7 @@ assert.ok(loadArg, 'ModuleLoader.load called')
 assert.equal(loadArg.id, '@local/dsh-env-manager')
 const mod = loadArg.factory((name) => depsRequire(name))
 assert.deepEqual(mod.inject, ['slots', 'layout'])
-const { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, SettingsDialog, TypesDialog, matchPath, applyStep, removeStep, stepActive, facetOptions, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, jump, jumpInAppFromPage, backToConversation, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, formatTime, matches, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES } = mod.__internals
+const { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, SettingsDialog, TypesDialog, SettingsSection, SectionIcon, CopyButton, SecretValue, setUi, getUi, UI_KEYS, UI_LABELS, matchPath, applyStep, removeStep, stepActive, facetOptions, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, jump, jumpInAppFromPage, backToConversation, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, formatTime, matches, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES } = mod.__internals
 assert.deepEqual(BUILTIN_TYPES.map((t) => t.key), ['server'], 'only 主机 is built-in')
 assert.equal(DEFAULT_SETTINGS.serverUsername, 'root')
 assert.equal(normalizeWebUrl('1.1.1.1:31943'), 'http://1.1.1.1:31943'); assert.equal(normalizeWebUrl('app.example.com/path'), 'http://app.example.com/path'); assert.equal(normalizeWebUrl('[::1]:8443'), 'http://[::1]:8443')
@@ -162,10 +162,11 @@ const ctx = {
   layout: { selectPanel(id) { selectedPanels.push(id) }, panelInfo: { getSnapshot: () => ({ activePanelId: null }), subscribe: () => () => {} } },
   slots: {
     inject(slot, cb) { const d = cb(); return typeof d === 'function' ? d : () => {} },
-    register(opts, component) { registered.push({ ...opts, component }); return () => {} },
+    register(opts, component) { const entry = { ...opts, component }; registered.push(entry); return () => { entry.removed = true } },
   },
   get(name) { return name === 'locale' ? { getLocale: () => 'en-US' } : undefined },
 }
+const live = (name) => registered.filter((r) => r.name === name && !r.removed)
 mod.apply(ctx)
 assert.equal(tabDef.kind, 'env-manager')
 assert.equal(tabDef.priority, 'extension')
@@ -177,11 +178,28 @@ assert.match(style.textContent, /\.dem-page\{/)
 const main = registered.find((r) => r.name === 'main')
 assert.equal(main.key, 'env-manager')
 assert.equal(main.component, EnvPage)
-const nav = registered.find((r) => r.name === 'sidebar.panellist')
+// 导航入口按「显示侧边栏入口」开关动态注册：读取到设置前不注册，读取后按设置显示
+assert.equal(live('sidebar.panellist').length, 0, '导航入口在读取到设置前不注册')
+await new Promise((resolve) => setTimeout(resolve, 30))
+assert.deepEqual(fetchCalls.map((c) => c.url), ['/api/env-manager/settings'], 'apply() 读取界面开关')
+assert.equal(live('sidebar.panellist').length, 1, '默认显示侧边栏入口')
+const nav = live('sidebar.panellist')[0]
 assert.equal(nav.id, 'env-manager')
 assert.equal(nav.label(), '环境管理')
 assert.equal(typeof nav.order, 'number')
 assert.equal(nav.component, PanelIcon)
+// DSH 设置窗口 → 环境管理（设置页 + 导航图标，id 与设置页一致）
+const section = live('settings.section')[0]
+assert.equal(section.id, 'env-manager')
+assert.equal(section.label(), '环境管理')
+assert.equal(section.component, SettingsSection)
+assert.equal(live('settings.section.icon').length, 1)
+assert.equal(live('settings.section.icon')[0].id, 'env-manager')
+assert.equal(live('settings.section.icon')[0].component, SectionIcon)
+setUi({ ...getUi(), showSidebar: false })
+assert.equal(live('sidebar.panellist').length, 0, '关闭「显示侧边栏入口」后导航入口被注销')
+setUi({ ...getUi(), showSidebar: true })
+assert.equal(live('sidebar.panellist').length, 1, '重新打开后再次注册')
 const pane = registered.find((r) => r.name === 'sidebar.right.pane.tab')
 assert.equal(pane.key, '@local/dsh-env-manager')
 const header = registered.find((r) => r.name === 'conversation.session.header.actions')
@@ -201,8 +219,34 @@ const openClick = /onClick:"([^"]*)"/.exec(headerBtn)
 let clicked = false
 renderToString(h(OpenButton, { ctx: { layout: { selectPanel(id) { clicked = id; } } } }))
 assert.ok(headerBtn.includes('环境'))
+// 关闭「显示会话顶部按钮」后不再渲染
+setUi({ ...getUi(), showHeaderButton: false })
+assert.equal(renderToString(h(OpenButton, { ctx })), '')
+setUi({ ...getUi(), showHeaderButton: true })
+assert.match(renderToString(h(OpenButton, { ctx })), /环境/)
+
+// ---- DSH 设置窗口 → 环境管理：三个开关
+assert.match(renderToString(h(SectionIcon)), /<svg[^>]*width="16"/)
+let sectionHtml = renderToString(h(SettingsSection))
+for (const label of Object.values(UI_LABELS)) assert.ok(sectionHtml.includes(label), '设置项：' + label)
+assert.deepEqual(UI_KEYS.map((key) => UI_LABELS[key]), ['显示侧边栏入口', '显示会话顶部按钮', '密码直接显示明文'])
+assert.equal((sectionHtml.match(/class="dem-setting-row"/g) || []).length, 3)
+assert.equal((sectionHtml.match(/type="checkbox"/g) || []).length, 3, '取不到 DSH 的开关控件时使用内置开关')
+assert.equal((sectionHtml.match(/ checked=""/g) || []).length, 2, '默认：显示侧边栏入口、显示会话顶部按钮；密码不直接显示明文')
+setUi({ ...getUi(), revealPasswords: true })
+assert.equal((renderToString(h(SettingsSection)).match(/ checked=""/g) || []).length, 3)
+setUi({ ...getUi(), revealPasswords: false })
+
+// ---- 复制按钮：账号 / 密码使用不同图标；详情页为带文字的按钮
+const btn = (props) => renderToString(h(CopyButton, props))
+assert.match(btn({ title: '复制密码', icon: 'key' }), /<path d="M5\.5 9\.5a3 3 0 1 0 0-6/)
+assert.match(btn({ title: '复制账号', icon: 'user' }), /<path d="M8 7\.5a2\.5 2\.5 0 1 0 0-5/)
+assert.match(btn({ title: '复制' }), /<path d="M9\.5 5\.5V4a1\.5 1\.5 0 0 0-1\.5-1\.5/, 'other copy buttons keep the copy icon')
+assert.match(btn({ title: '复制账号', icon: 'user', label: '复制账号' }), /class="dem-btn dem-btn-sm dem-copy-btn" title="复制账号" aria-label="复制账号"><svg[^>]*>[\s\S]*<\/svg>复制账号<\/button>/)
+assert.doesNotMatch(btn({ title: '复制密码', icon: 'key' }), /dem-copy-btn/, 'without label the button stays icon-only')
 
 // ---- page
+const fetchBeforePage = fetchCalls.length
 const page = renderToString(h(EnvPage, { ctx }))
 assert.match(page, /环境管理/)
 assert.match(page, /正在加载/)
@@ -215,7 +259,7 @@ assert.ok(page.indexOf('dem-page-back') < page.indexOf('dem-page-title'), '返�
 selectedPanels.length = 0
 assert.equal(backToConversation(ctx), true)
 assert.equal(selectedPanels.at(-1), null, '回到会话使用 null，而不是 "conversation"')
-assert.equal(fetchCalls.length, 0, 'SSR must not fetch')
+assert.equal(fetchCalls.length, fetchBeforePage, 'SSR must not fetch')
 
 // ---- card (web components + linked host)
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
@@ -238,6 +282,10 @@ assert.match(cardText, /运行 业务面/, 'host row lists the components runnin
 assert.equal((card.match(/<button/g) || []).length, 3 * 3 + 1 + 2 + 3 + acctBtns(card), 'per url: inapp/external/copy; host chip copy; host row: login command + address; per account: copy username / reveal / copy password; plus detail/edit/delete')
 assert.ok(acctBtns(card) >= 3 * 3, 'every account with a saved password offers copy username, reveal and copy password on the card')
 assert.equal((card.match(/title="显示密码"/g) || []).length, (card.match(/title="复制密码"/g) || []).length, 'one reveal button per copy-password button')
+// 卡片上的复制按钮仅图标：复制账号 = 人像，复制密码 = 钥匙，其余 = 复制
+assert.doesNotMatch(card, /dem-copy-btn/, 'cards keep icon-only buttons')
+assert.equal((card.match(/d="M8 7\.5a2\.5 2\.5 0 1 0 0-5/g) || []).length, (card.match(/title="复制账号"/g) || []).length, '复制账号按钮使用人像图标')
+assert.equal((card.match(/d="M5\.5 9\.5a3 3 0 1 0 0-6/g) || []).length, (card.match(/title="复制密码"/g) || []).length, '复制密码按钮使用钥匙图标')
 assert.match(card, /class="dem-envcard-tags"/, 'tags render on their own row')
 assert.doesNotMatch(card.match(/<div class="dem-envcard-head">[\s\S]*?<\/div>/)[0], /dem-badge-tag/, 'tags are no longer inside the title row')
 assert.doesNotMatch(card, /adminpw/)
@@ -275,6 +323,11 @@ const mcard = renderToString(h(EnvCard, { env: MIXED, types: TYPES, onOpen() {},
 assert.match(mcard, /未配置地址/)
 assert.match(mcard, /10\.0\.0\.9/)
 assert.equal((mcard.match(/class="dem-comp-row"/g) || []).length, 2)
+// 设置「密码直接显示明文」后：卡片不再出现「显示密码」按钮，复制密码按钮保留
+const plainCard = renderToString(h(EnvCard, { env: ENV, types: TYPES, revealPasswords: true, onOpen() {}, onOpenInApp() {}, onOpenDetail() {}, onEdit() {}, onDeleted() {} }))
+assert.doesNotMatch(plainCard, /title="显示密码"/)
+assert.equal((plainCard.match(/title="复制密码"/g) || []).length, 6)
+assert.doesNotMatch(plainCard, /class="dem-mask"/)
 
 // ---- detail
 const detail = renderToString(h(EnvDetail, { env: ENV, types: TYPES, onBack() {}, onEdit() {}, onDeleted() {}, onOpen() {}, onOpenInApp() {} }))
@@ -289,6 +342,15 @@ assert.match(detail, /dem-comp-key">admin/)
 assert.match(detail, /dem-comp-key">tenant/)
 assert.match(detail, /dem-comp-key">server/)
 assert.equal((detail.match(/<\/svg>打开<\/button>/g) || []).length, 3, 'one primary 打开 button per web component')
+// 详情页的账号操作是带文字的按钮：复制账号（3 个 Web + 3 个后端 + 主机系统账号）/ 显示密码 / 复制密码（5 个 Web / 后端密码 + 主机密码）
+assert.equal((detail.match(/<\/svg>复制账号<\/button>/g) || []).length, 7, '复制账号 buttons carry text')
+assert.equal((detail.match(/<\/svg>显示密码<\/button>/g) || []).length, 6, '显示密码 buttons carry text')
+assert.equal((detail.match(/<\/svg>复制密码<\/button>/g) || []).length, 6, '复制密码 buttons carry text')
+assert.match(detail, /title="复制账号" aria-label="复制账号"><svg[^>]*>(?:(?!<\/svg>)[\s\S])*M8 7\.5a2\.5 2\.5 0 1 0 0-5/, '复制账号 uses the user icon')
+assert.match(detail, /title="复制密码" aria-label="复制密码"><svg[^>]*>(?:(?!<\/svg>)[\s\S])*M5\.5 9\.5a3 3 0 1 0 0-6/, '复制密码 uses the key icon')
+const plainDetail = renderToString(h(EnvDetail, { env: ENV, types: TYPES, revealPasswords: true, onBack() {}, onEdit() {}, onDeleted() {}, onOpen() {}, onOpenInApp() {} }))
+assert.doesNotMatch(plainDetail, /显示密码|隐藏密码/, 'plaintext mode has no reveal button')
+assert.equal((plainDetail.match(/<\/svg>复制密码<\/button>/g) || []).length, 6)
 assert.match(detail, /所在主机/)
 assert.match(detail, /1\.1\.1\.1:22/)
 assert.match(detail, /复制登录命令：ssh root@1\.1\.1\.1/)

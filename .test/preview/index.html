@@ -136,7 +136,9 @@
     return { components, accounts };
   }
   const envView = (meta) => Object.assign({}, meta, { components: resolve(meta.id).components });
-  const viewSettings = () => ({ webUsername: SETTINGS.webUsername, backendUsername: SETTINGS.backendUsername, serverUsername: SETTINGS.serverUsername, hasDefaultBackendPassword: !!DEFAULTS.backendPassword, hasDefaultServerPassword: !!DEFAULTS.serverPassword });
+  // ?reveal=1：模拟 DSH 设置里打开「密码直接显示明文」
+  const FLAGS = { showSidebar: true, showHeaderButton: true, revealPasswords: params.get('reveal') === '1' };
+  const viewSettings = () => ({ webUsername: SETTINGS.webUsername, backendUsername: SETTINGS.backendUsername, serverUsername: SETTINGS.serverUsername, hasDefaultBackendPassword: !!DEFAULTS.backendPassword, hasDefaultServerPassword: !!DEFAULTS.serverPassword, showSidebar: FLAGS.showSidebar, showHeaderButton: FLAGS.showHeaderButton, revealPasswords: FLAGS.revealPasswords });
   const ENVS = () => META.map(envView);
   // ?extra=1：给样例环境补充更多「名:值」标签，用来检查筛选条件超过三个时的「展开 / 收起」
   if (params.has('extra')) META.forEach((meta, i) => { meta.tags.push('模块:' + ['订单', '用户'][i % 2], '负责人:' + ['张三', '李四'][i % 2]); });
@@ -296,6 +298,7 @@
         if (input.backendPassword !== undefined) { if (input.backendPassword) DEFAULTS.backendPassword = input.backendPassword; else delete DEFAULTS.backendPassword; }
         if (input.serverUsername !== undefined) SETTINGS.serverUsername = input.serverUsername || BUILTIN.serverUsername;
         if (input.serverPassword !== undefined) { if (input.serverPassword) DEFAULTS.serverPassword = input.serverPassword; else delete DEFAULTS.serverPassword; }
+        for (const key of ['showSidebar', 'showHeaderButton', 'revealPasswords']) if (input[key] !== undefined) FLAGS[key] = !!input[key];
       }
       return ok({ settings: viewSettings() });
     }
@@ -346,7 +349,7 @@
     get() { return undefined; },
   });
   const ctx = makeCtx();
-  const settings = { webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: true, hasDefaultServerPassword: false };
+  const settings = Object.assign({ webUsername: 'admin', backendUsername: 'sopuser', serverUsername: 'root', hasDefaultBackendPassword: true, hasDefaultServerPassword: false }, FLAGS);
   const byId = (id) => ENVS().find((e) => e.id === id) || ENVS()[0];
   const env = byId(paramId);
   const noop = () => {};
@@ -357,7 +360,9 @@
   const cardProps = (e) => ({ env: e, types: TYPES, onOpen: open, onOpenInApp: open, onOpenDetail: noop, onEdit: noop, onDeleted: noop });
   switch (view) {
     case 'page': case 'empty': case 'error': tree = h(EnvPageWrap, { ctx }); break;
-    case 'detail': tree = page(h(I.EnvDetail, { env, types: TYPES, onBack: noop, onEdit: noop, onDeleted: noop, onOpen: open, onOpenInApp: open })); break;
+    case 'detail': tree = page(h(I.EnvDetail, { env, types: TYPES, revealPasswords: FLAGS.revealPasswords, onBack: noop, onEdit: noop, onDeleted: noop, onOpen: open, onOpenInApp: open })); break;
+    // ?view=prefs：DSH 设置窗口里的「环境管理」配置页（预览里使用插件内置的开关样式）
+    case 'prefs': tree = page(h('div', { style: { maxWidth: 640, padding: '8px 0 24px' } }, h('h2', { style: { margin: '0 0 4px', fontSize: 18, fontWeight: 600, color: 'var(--dem-text)' } }, '环境管理'), h('p', { className: 'dem-sub', style: { margin: '0 0 12px' } }, '设置窗口中的配置页'), h(I.SettingsSection))); break;
     case 'edit': tree = page(h(I.EnvForm, { initial: env, settings, types: TYPES, onSaved: noop, onCancel: noop })); break;
     case 'new': tree = page(h(I.EnvForm, { settings, types: TYPES, onSaved: noop, onCancel: noop })); break;
     case 'panel': tree = h('div', { className: 'harness-side' }, h(I.EnvPanel, { ctx })); break;
