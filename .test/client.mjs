@@ -129,7 +129,7 @@ assert.ok(loadArg, 'ModuleLoader.load called')
 assert.equal(loadArg.id, '@local/dsh-env-manager')
 const mod = loadArg.factory((name) => depsRequire(name))
 assert.deepEqual(mod.inject, ['slots', 'layout'])
-const { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, SettingsDialog, TypesDialog, matchPath, applyStep, removeStep, stepActive, facetOptions, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, formatTime, matches, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES } = mod.__internals
+const { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, SettingsDialog, TypesDialog, matchPath, applyStep, removeStep, stepActive, facetOptions, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, jump, jumpInAppFromPage, backToConversation, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, formatTime, matches, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES } = mod.__internals
 assert.deepEqual(BUILTIN_TYPES.map((t) => t.key), ['server'], 'only 主机 is built-in')
 assert.equal(DEFAULT_SETTINGS.serverUsername, 'root')
 assert.equal(normalizeWebUrl('1.1.1.1:31943'), 'http://1.1.1.1:31943'); assert.equal(normalizeWebUrl('app.example.com/path'), 'http://app.example.com/path'); assert.equal(normalizeWebUrl('[::1]:8443'), 'http://[::1]:8443')
@@ -158,7 +158,8 @@ const ctx = {
   inject(deps, cb) { assert.deepEqual(deps, ['sidebarRight', 'sidebarRightTabs']); cb(ctx); return () => {} },
   sidebarRightTabs: { register(def) { tabDef = def; return () => {} } },
   sidebarRight: { openTab(kind, opts) { opened.push({ kind, opts }) }, openTabIn(sessionId, kind, opts) { opened.push({ sessionId, kind, opts }) } },
-  layout: { selectPanel(id) { selectedPanels.push(id) }, panelInfo: { getSnapshot: () => ({ activePanelId: 'conversation' }), subscribe: () => () => {} } },
+  // DSH 约定：activePanelId 为 null 表示当前会话（会话不是独立的面板 id）
+  layout: { selectPanel(id) { selectedPanels.push(id) }, panelInfo: { getSnapshot: () => ({ activePanelId: null }), subscribe: () => () => {} } },
   slots: {
     inject(slot, cb) { const d = cb(); return typeof d === 'function' ? d : () => {} },
     register(opts, component) { registered.push({ ...opts, component }); return () => {} },
@@ -208,6 +209,12 @@ assert.match(page, /正在加载/)
 assert.match(page, /dem-page-inner/)
 assert.match(page, /新建环境/)
 assert.match(page, /默认账号/)
+// 从会话标题栏进入后需要能回到会话：标题左侧有「返回会话」按钮，点击回到会话面板（selectPanel(null)）
+assert.match(page, /class="dem-iconbtn dem-page-back" title="返回会话" aria-label="返回会话"/)
+assert.ok(page.indexOf('dem-page-back') < page.indexOf('dem-page-title'), '返回会话按钮位于标题左侧')
+selectedPanels.length = 0
+assert.equal(backToConversation(ctx), true)
+assert.equal(selectedPanels.at(-1), null, '回到会话使用 null，而不是 "conversation"')
 assert.equal(fetchCalls.length, 0, 'SSR must not fetch')
 
 // ---- card (web components + linked host)
@@ -520,9 +527,10 @@ assert.equal(jump(ctx, 'https://x.example.com', true), false)
 assert.deepEqual(windowOpenCalls.at(-1), { url: 'https://x.example.com', target: '_blank', features: 'noopener,noreferrer' })
 assert.equal(jump(ctx, '', false), false)
 assert.equal(jumpInAppFromPage({ ...ctx, layout: { ...ctx.layout, panelInfo: { getSnapshot: () => ({ activePanelId: 'env-manager' }) } } }, 'https://y.example.com'), true)
-assert.equal(selectedPanels.at(-1), 'conversation')
+assert.equal(selectedPanels.at(-1), null, '应用内打开后回到会话面板（selectPanel(null)）')
+selectedPanels.length = 0
 assert.equal(jumpInAppFromPage(ctx, 'https://y.example.com'), true)
-assert.equal(selectedPanels.at(-1), 'conversation')
+assert.equal(selectedPanels.length, 0, '已在会话面板时不再切换')
 assert.equal(jumpInAppFromPage({ layout: ctx.layout }, 'https://z.example.com'), false)
 assert.equal(openPanel(ctx, 's9'), true)
 assert.deepEqual(opened.at(-1), { sessionId: 's9', kind: 'env-manager', opts: undefined })

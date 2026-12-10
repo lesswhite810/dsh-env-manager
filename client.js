@@ -185,6 +185,8 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-page-inner{max-width:1200px;margin:0 auto;padding:20px 24px 48px}
 .dem-page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:16px}
 .dem-page-title{font-size:20px;font-weight:600;line-height:1.3;margin:0;letter-spacing:-.01em}
+.dem-page-lead{display:flex;align-items:flex-start;gap:6px;min-width:0}
+.dem-page-back{flex:0 0 auto;color:var(--dem-text-2)}
 .dem-page-sub{color:var(--dem-text-2);margin-top:2px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .dem-page-actions{display:flex;gap:8px;align-items:center;flex-shrink:0}
 .dem-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
@@ -430,11 +432,13 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
       if (layout && typeof layout.selectPanel === 'function') { layout.selectPanel(panelId); return true; }
       return false;
     }
+    /** 回到会话面板：DSH 约定 activePanelId 为 null 时显示当前会话（会话不是独立的面板 id） */
+    function backToConversation(ctx) { return selectPanel(ctx, null); }
     /** 在应用内浏览器打开，并切回会话面板以便看到标签页；失败时回退到系统浏览器 */
     function jumpInAppFromPage(ctx, url) {
       try {
         if (openInBrowserTab(ctx, url)) {
-          if (activePanel(ctx) !== 'conversation') selectPanel(ctx, 'conversation');
+          if (activePanel(ctx) !== null) backToConversation(ctx);
           return true;
         }
       } catch { /* 回退 */ }
@@ -1401,11 +1405,13 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
       }
       return h('div', { className: 'dem-page' }, h('div', { className: 'dem-page-inner' },
         h('div', { className: 'dem-page-head' },
-          h('div', { className: 'dem-grow' },
+          h('div', { className: 'dem-page-lead' },
+            h('button', { type: 'button', className: 'dem-iconbtn dem-page-back', title: '返回会话', 'aria-label': '返回会话', onClick: () => backToConversation(ctx) }, h(Icon, { name: 'back' })),
+            h('div', { className: 'dem-grow' },
             h('h1', { className: 'dem-page-title' }, '环境管理'),
             h('div', { className: 'dem-page-sub' },
               loading && !envs.length ? '正在加载…' : '共 ' + envs.length + ' 个环境' + (filtered.length !== envs.length ? '，筛选出 ' + filtered.length + ' 个' : ''),
-              h('span', { className: 'dem-muted' }, '· 默认账号 Web ' + settings.webUsername + ' / 后端 ' + settings.backendUsername + ' / 主机 ' + settings.serverUsername))),
+              h('span', { className: 'dem-muted' }, '· 默认账号 Web ' + settings.webUsername + ' / 后端 ' + settings.backendUsername + ' / 主机 ' + settings.serverUsername)))),
           h('div', { className: 'dem-page-actions' },
             h('button', { type: 'button', className: 'dem-btn', title: '环境内容类型', onClick: () => setShowTypes(true) }, h(Icon, { name: 'types' }), '类型管理'),
             h('button', { type: 'button', className: 'dem-btn', title: '默认账号', onClick: () => setShowSettings(true) }, h(Icon, { name: 'gear' }), '默认账号'),
@@ -1478,7 +1484,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
     // ---------------------------------------------------------------------------
     return {
       inject: ['slots', 'layout'],
-      __internals: { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, AccountSummary, matchPath, applyStep, removeStep, stepActive, facetOptions, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, parseTag, tagDimensions, hasTag, jump, jumpInAppFromPage, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, checkEnv, checkAll, overallOf, checkDetail, CheckBadge, CheckLine, checkDot, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES },
+      __internals: { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, AccountSummary, matchPath, applyStep, removeStep, stepActive, facetOptions, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, parseTag, tagDimensions, hasTag, jump, jumpInAppFromPage, backToConversation, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, checkEnv, checkAll, overallOf, checkDetail, CheckBadge, CheckLine, checkDot, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES },
       apply(ctx) {
         const effect = (label, fn) => ctx.effect(() => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {}; }, label);
         effect('env-manager: 样式', () => {
