@@ -370,7 +370,17 @@
     case 'card-compact': tree = h('div', { className: 'harness-side' }, h('div', { className: 'dem-panel' }, h(I.EnvCard, Object.assign({ compact: true }, cardProps(byId('jump')))))); break;
     case 'settings': tree = page(h('div', { style: { minHeight: '100vh' } }, h(I.SettingsDialog, { settings, onClose: noop, onSaved: noop }))); break;
     case 'types': tree = page(h('div', { style: { minHeight: '100vh' } }, h(I.TypesDialog, { types: TYPES, deleted: DELETED, settings, onClose: noop, onSaved: noop }))); break;
-    case 'header': tree = page(h('div', { className: 'dem-row', style: { gap: 12, alignItems: 'center' } }, h(I.OpenButton, { ctx }), h(I.PanelIcon, { size: 16 }), h(I.PanelIcon, { size: 18 }))); break;
+    // ?view=view[&w=760]：会话顶部的「环境」页签（模拟 DSH 的会话标题、页签行和视图区域，高度固定以验证页签内部滚动）
+    case 'view': {
+      const width = Number(params.get('w') || 760);
+      const tab = (label, active) => h('button', { type: 'button', role: 'tab', 'aria-selected': active, onClick: noop, style: { position: 'relative', height: 36, padding: '0 2px', border: 0, background: 'transparent', font: 'inherit', fontSize: 13, lineHeight: '16px', fontWeight: 500, color: active ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-label-tertiary)', cursor: 'pointer' } },
+        label, active ? h('span', { style: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 2, borderRadius: 2, background: 'var(--dsw-alias-link)' } }) : null);
+      tree = h('div', { style: { display: 'flex', flexDirection: 'column', height: '100vh', width: width + 'px', margin: '0 auto', borderLeft: '1px solid var(--dsw-alias-border-l2)', borderRight: '1px solid var(--dsw-alias-border-l2)' } },
+        h('div', { style: { padding: '14px 24px 0', fontSize: 16, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' } }, '修复登录超时问题'),
+        h('div', { role: 'tablist', style: { display: 'flex', gap: 32, padding: '10px 24px 0', borderBottom: '1px solid var(--dsw-alias-border-l2)' } }, tab('对话', false), tab('环境', true)),
+        h('div', { style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column' } }, h(I.EnvView, { ctx })));
+      break;
+    }
     default: tree = h('div', null, 'unknown view');
   }
   function EnvPageWrap({ ctx }) { return h(I.EnvPage, { ctx }); }
@@ -425,6 +435,22 @@
       return { theme, view, checked: checked.length, issues, inputs, textCount: checked.length };
     };
   })();
+  // ---- headless audit: ?audit=1 → 结果写入 id 为 audit-out 的 pre 元素（用浏览器 --dump-dom 读取） ----
+  if (params.get('audit') === '1') {
+    setTimeout(() => {
+      const out = { theme, view };
+      try { const audit = window.__audit(); out.checked = audit.checked; out.issues = audit.issues; } catch (e) { out.contrastError = String(e); }
+      const root = document.getElementById('root');
+      out.docOverflowX = document.documentElement.scrollWidth - window.innerWidth;
+      out.docOverflowY = document.documentElement.scrollHeight - window.innerHeight;
+      const wide = [];
+      for (const el of root.querySelectorAll('*')) { if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX === 'visible') wide.push(String(el.className || el.tagName)); }
+      out.overflowing = wide.slice(0, 12);
+      const pageEl = root.querySelector('.dem-view > .dem-page');
+      if (pageEl) out.viewBox = { width: pageEl.clientWidth, clientHeight: pageEl.clientHeight, scrollHeight: pageEl.scrollHeight, innerScroll: pageEl.scrollHeight > pageEl.clientHeight };
+      const pre = document.createElement('pre'); pre.id = 'audit-out'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
+    }, 1200);
+  }
 </script>
 </body>
 </html>

@@ -183,6 +183,9 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-mono{font-family:${MONO}}
 .dem-mask{font-family:${MONO};letter-spacing:1.5px;color:var(--dem-text-3)}
 .dem-page{height:100%;overflow:auto;background:var(--dem-bg)}
+.dem-view{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;isolation:isolate}
+.dem-view>.dem-page{flex:1 1 auto;min-height:0;height:auto}
+.dem-view .dem-page-head{flex-wrap:wrap}
 .dem-page-inner{max-width:1200px;margin:0 auto;padding:20px 24px 48px}
 .dem-page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:16px}
 .dem-page-title{font-size:20px;font-weight:600;line-height:1.3;margin:0;letter-spacing:-.01em}
@@ -1358,7 +1361,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
             expanded ? '收起' : hidden > 0 ? '展开 ' + hidden + ' 个条件' : '展开', h(Icon, { name: 'chevron', size: 14, className: 'dem-chevron' + (expanded ? ' dem-chevron-open' : '') })) : null)
           : null);
     }
-    function EnvPage({ ctx }) {
+    function EnvPageBody({ ctx, embedded }) {
       const [envs, setEnvs] = useState([]);
       const [settings, setSettings] = useState(DEFAULT_SETTINGS);
       const [types, setTypes] = useState(BUILTIN_TYPES);
@@ -1432,7 +1435,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
       return h('div', { className: 'dem-page' }, h('div', { className: 'dem-page-inner' },
         h('div', { className: 'dem-page-head' },
           h('div', { className: 'dem-page-lead' },
-            h('button', { type: 'button', className: 'dem-iconbtn dem-page-back', title: '返回会话', 'aria-label': '返回会话', onClick: () => backToConversation(ctx) }, h(Icon, { name: 'back' })),
+            embedded ? null : h('button', { type: 'button', className: 'dem-iconbtn dem-page-back', title: '返回会话', 'aria-label': '返回会话', onClick: () => backToConversation(ctx) }, h(Icon, { name: 'back' })),
             h('div', { className: 'dem-grow' },
             h('h1', { className: 'dem-page-title' }, '环境管理'),
             h('div', { className: 'dem-page-sub' },
@@ -1461,6 +1464,10 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
               : h('div', { className: 'dem-grid' }, filtered.map((env) => h(EnvCard, { key: env.id, env, types, onOpen: openExternal, onOpenInApp: openInApp, onOpenDetail: () => setView({ kind: 'detail', id: env.id }), onEdit: () => setView({ kind: 'edit', id: env.id }), onDeleted: reload, check: checks[env.id], checking: !!checking[env.id], onCheck: () => runCheck(env.id), revealPasswords: !!settings.revealPasswords }))),
         h('div', { className: 'dem-hint' }, '环境由若干「内容」组成：Web 应用 / 系统（管理面、业务面等，类型可在「类型管理」中增删）填地址与账号密码，地址可直接输入 IP:端口；主机填 IP / 域名与系统账号，可复制登录命令，Web 应用可关联「所在主机」。账号规则：Web 账号默认 ' + settings.webUsername + '，后端账号默认 ' + settings.backendUsername + '，主机系统账号默认 ' + settings.serverUsername + '；Web 密码各应用单独设置、互不继承，后端密码 / 主机密码留空时使用「默认账号」中的默认密码。密码保存在 DSH 凭据库中，' + (settings.revealPasswords ? '已按 DSH 设置中的「密码直接显示明文」直接显示。' : '仅点击「显示」或「复制」时读取。') + '对话中可用 /env 或 env_* 工具查询与修改。')), dialog);
     }
+    /** 左侧导航「环境管理」对应的整页（可返回会话） */
+    function EnvPage({ ctx }) { return h(EnvPageBody, { ctx }); }
+    /** 会话顶部的「环境」页签：与「对话」页签并列，在会话区域内管理环境，切换页签即可回到对话 */
+    function EnvView({ ctx }) { return h('div', { className: 'dem-view' }, h(EnvPageBody, { ctx, embedded: true })); }
     function EnvPanel({ ctx }) {
       const [envs, setEnvs] = useState([]);
       const [settings, setSettings] = useState(DEFAULT_SETTINGS);
@@ -1505,7 +1512,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
     // 界面开关（DSH 设置窗口 → 环境管理）：侧边栏入口 / 会话顶部按钮 / 密码直接显示明文
     // ---------------------------------------------------------------------------
     const UI_KEYS = ['showSidebar', 'showHeaderButton', 'revealPasswords'];
-    const UI_LABELS = { showSidebar: '显示侧边栏入口', showHeaderButton: '显示会话顶部按钮', revealPasswords: '密码直接显示明文' };
+    const UI_LABELS = { showSidebar: '显示侧边栏入口', showHeaderButton: '显示会话顶部页签', revealPasswords: '密码直接显示明文' };
     let uiSettings = null; // 读取到设置前为 null：入口是否显示以已保存的设置为准
     const uiListeners = new Set();
     const getUi = () => uiSettings || DEFAULT_SETTINGS;
@@ -1550,18 +1557,12 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
     function SectionIcon({ size = 16 }) {
       return h(PanelIcon, { size });
     }
-    function OpenButton({ ctx }) {
-      const ui = useUi();
-      if (ui.showHeaderButton === false) return null;
-      return h('button', { type: 'button', className: 'dem-btn dem-header-btn', title: '环境管理', onClick: () => openMainPage(ctx) }, h(PanelIcon, { size: 14 }), '环境');
-    }
-
     // ---------------------------------------------------------------------------
     // 注册
     // ---------------------------------------------------------------------------
     return {
       inject: ['slots', 'layout'],
-      __internals: { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, SettingsSection, SectionIcon, CopyButton, SecretValue, AccountSummary, useUi, setUi, getUi, UI_KEYS, UI_LABELS, matchPath, applyStep, removeStep, stepActive, facetOptions, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, parseTag, tagDimensions, hasTag, jump, jumpInAppFromPage, backToConversation, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getSettings, getTypes, saveType, deleteType, restoreType, checkEnv, checkAll, overallOf, checkDetail, CheckBadge, CheckLine, checkDot, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES },
+      __internals: { EnvPage, EnvPageBody, EnvView, EnvDetail, EnvCard, EnvForm, EnvPanel, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, SettingsSection, SectionIcon, CopyButton, SecretValue, AccountSummary, useUi, setUi, getUi, UI_KEYS, UI_LABELS, matchPath, applyStep, removeStep, stepActive, facetOptions, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, parseTag, tagDimensions, hasTag, jump, jumpInAppFromPage, backToConversation, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getSettings, getTypes, saveType, deleteType, restoreType, checkEnv, checkAll, overallOf, checkDetail, CheckBadge, CheckLine, checkDot, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES },
       apply(ctx) {
         const effect = (label, fn) => ctx.effect(() => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {}; }, label);
         effect('env-manager: 样式', () => {
@@ -1575,15 +1576,35 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
         effect('env-manager: 主面板', () => ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID, inject: () => ({ ctx }) }, EnvPage)));
         // 导航入口按「显示侧边栏入口」开关动态注册 / 注销
         let offNav = null;
+        let navOn = null;
         const mountNav = () => {
+          const want = uiSettings !== null && getUi().showSidebar !== false;
+          if (want === navOn) return;
+          navOn = want;
           if (offNav) { offNav(); offNav = null; }
-          if (uiSettings === null || getUi().showSidebar === false) return;
+          if (!want) return;
           offNav = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 20, label: () => '环境管理' }, PanelIcon));
         };
         effect('env-manager: 导航入口', () => {
           mountNav();
           const unsubscribe = subscribeUi(mountNav);
           return () => { unsubscribe(); if (offNav) { offNav(); offNav = null; } };
+        });
+        // 会话顶部「环境」页签（DSH 的会话视图页签，与「对话」并列）按「显示会话顶部页签」开关动态注册 / 注销
+        let offView = null;
+        let viewOn = null;
+        const mountView = () => {
+          const want = uiSettings !== null && getUi().showHeaderButton !== false;
+          if (want === viewOn) return;
+          viewOn = want;
+          if (offView) { offView(); offView = null; }
+          if (!want) return;
+          try { offView = ctx.slots.inject('conversation.view', () => ctx.slots.register({ name: 'conversation.view', id: PANEL_ID, order: 50, label: () => '环境', inject: () => ({ ctx }) }, EnvView)); } catch (error) { offView = null; viewOn = false; }
+        };
+        effect('env-manager: 会话页签', () => {
+          mountView();
+          const unsubscribe = subscribeUi(mountView);
+          return () => { unsubscribe(); if (offView) { offView(); offView = null; } };
         });
         effect('env-manager: 界面开关', () => { getSettings().then(setUi, () => setUi(DEFAULT_SETTINGS)); });
         // DSH 设置窗口 → 环境管理（旧版 DSH 没有这两个插槽时跳过）
@@ -1600,7 +1621,6 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
             guide: [{ id: PKG + ':open', order: 10, title: () => '环境管理', description: () => '查看环境地址、账号密码与版本历史，一键打开各 Web 应用，复制主机登录命令。' }],
           }));
           effect('env-manager: 右侧栏面板', () => scoped.slots.inject('sidebar.right.pane.tab', () => scoped.slots.register({ name: 'sidebar.right.pane.tab', key: PKG, inject: () => ({ ctx: scoped }) }, EnvPanel)));
-          effect('env-manager: 标题栏按钮', () => scoped.slots.inject('conversation.session.header.actions', () => scoped.slots.register({ name: 'conversation.session.header.actions', id: 'env-manager-open', order: 50, inject: (sessionId) => ({ ctx: scoped, sessionId }) }, OpenButton)));
         };
         if (typeof ctx.inject === 'function') ctx.inject(['sidebarRight', 'sidebarRightTabs'], withSidebar);
         else if (ctx.sidebarRight && ctx.sidebarRightTabs) withSidebar(ctx);

@@ -129,7 +129,7 @@ assert.ok(loadArg, 'ModuleLoader.load called')
 assert.equal(loadArg.id, '@local/dsh-env-manager')
 const mod = loadArg.factory((name) => depsRequire(name))
 assert.deepEqual(mod.inject, ['slots', 'layout'])
-const { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, OpenButton, PanelIcon, ComponentRow, ComponentDetail, HostChip, SettingsDialog, TypesDialog, SettingsSection, SectionIcon, CopyButton, SecretValue, setUi, getUi, UI_KEYS, UI_LABELS, matchPath, applyStep, removeStep, stepActive, facetOptions, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, jump, jumpInAppFromPage, backToConversation, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, formatTime, matches, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES } = mod.__internals
+const { EnvPage, EnvDetail, EnvCard, EnvForm, EnvPanel, EnvView, PanelIcon, ComponentRow, ComponentDetail, HostChip, SettingsDialog, TypesDialog, SettingsSection, SectionIcon, CopyButton, SecretValue, setUi, getUi, UI_KEYS, UI_LABELS, matchPath, applyStep, removeStep, stepActive, facetOptions, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, jump, jumpInAppFromPage, backToConversation, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getTypes, saveType, deleteType, restoreType, formatTime, matches, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES } = mod.__internals
 assert.deepEqual(BUILTIN_TYPES.map((t) => t.key), ['server'], 'only 主机 is built-in')
 assert.equal(DEFAULT_SETTINGS.serverUsername, 'root')
 assert.equal(normalizeWebUrl('1.1.1.1:31943'), 'http://1.1.1.1:31943'); assert.equal(normalizeWebUrl('app.example.com/path'), 'http://app.example.com/path'); assert.equal(normalizeWebUrl('[::1]:8443'), 'http://[::1]:8443')
@@ -180,6 +180,7 @@ assert.equal(main.key, 'env-manager')
 assert.equal(main.component, EnvPage)
 // 导航入口按「显示侧边栏入口」开关动态注册：读取到设置前不注册，读取后按设置显示
 assert.equal(live('sidebar.panellist').length, 0, '导航入口在读取到设置前不注册')
+assert.equal(live('conversation.view').length, 0, '会话页签在读取到设置前不注册')
 await new Promise((resolve) => setTimeout(resolve, 30))
 assert.deepEqual(fetchCalls.map((c) => c.url), ['/api/env-manager/settings'], 'apply() 读取界面开关')
 assert.equal(live('sidebar.panellist').length, 1, '默认显示侧边栏入口')
@@ -202,40 +203,44 @@ setUi({ ...getUi(), showSidebar: true })
 assert.equal(live('sidebar.panellist').length, 1, '重新打开后再次注册')
 const pane = registered.find((r) => r.name === 'sidebar.right.pane.tab')
 assert.equal(pane.key, '@local/dsh-env-manager')
-const header = registered.find((r) => r.name === 'conversation.session.header.actions')
-assert.equal(header.id, 'env-manager-open')
+// 会话顶部入口是页签而不是按钮：注册为 DSH 的会话视图页签（conversation.view），与「对话」并列
+assert.equal(registered.filter((r) => r.name === 'conversation.session.header.actions').length, 0, '不再注册会话顶部按钮')
+const viewTab = live('conversation.view')[0]
+assert.equal(viewTab.id, 'env-manager')
+assert.equal(viewTab.label(), '环境')
+assert.equal(viewTab.component, EnvView)
+assert.deepEqual(viewTab.inject('session-1'), { ctx })
 
-// ---- icons / header button
+// ---- icons / 会话页签
 const iconHtml = renderToString(h(PanelIcon, { size: 18 }))
 assert.match(iconHtml, /<svg[^>]*width="18"/)
 assert.match(iconHtml, /<rect/)
 assert.doesNotMatch(iconHtml, /#[0-9a-f]{3,6}/i, 'panel icon is monochrome (currentColor)')
-const headerBtn = renderToString(h(OpenButton, { ctx }))
-assert.match(headerBtn, /环境/)
-assert.match(headerBtn, /dem-header-btn/)
-selectedPanels.length = 0
-const openClick = /onClick:"([^"]*)"/.exec(headerBtn)
-// simulate click via component props
-let clicked = false
-renderToString(h(OpenButton, { ctx: { layout: { selectPanel(id) { clicked = id; } } } }))
-assert.ok(headerBtn.includes('环境'))
-// 关闭「显示会话顶部按钮」后不再渲染
+assert.match(CSS, /\.dem-view\{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;isolation:isolate\}/, '页签内容区铺满会话视图区域')
+const viewHtml = renderToString(h(EnvView, { ctx }))
+assert.match(viewHtml, /^<div class="dem-view"><div class="dem-page">/)
+assert.match(viewHtml, /环境管理/)
+assert.doesNotMatch(viewHtml, /返回会话/, '页签内不需要「返回会话」按钮：切换页签即可回到对话')
+// 关闭「显示会话顶部页签」后注销页签，重新打开后再次注册
 setUi({ ...getUi(), showHeaderButton: false })
-assert.equal(renderToString(h(OpenButton, { ctx })), '')
+assert.equal(live('conversation.view').length, 0, '关闭「显示会话顶部页签」后页签被注销')
 setUi({ ...getUi(), showHeaderButton: true })
-assert.match(renderToString(h(OpenButton, { ctx })), /环境/)
+assert.equal(live('conversation.view').length, 1, '重新打开后再次注册')
+assert.equal(registered.filter((r) => r.name === 'conversation.view').length, 2, '每次开关都重新注册一个新的条目')
 
 // ---- DSH 设置窗口 → 环境管理：三个开关
 assert.match(renderToString(h(SectionIcon)), /<svg[^>]*width="16"/)
 let sectionHtml = renderToString(h(SettingsSection))
 for (const label of Object.values(UI_LABELS)) assert.ok(sectionHtml.includes(label), '设置项：' + label)
-assert.deepEqual(UI_KEYS.map((key) => UI_LABELS[key]), ['显示侧边栏入口', '显示会话顶部按钮', '密码直接显示明文'])
+assert.deepEqual(UI_KEYS.map((key) => UI_LABELS[key]), ['显示侧边栏入口', '显示会话顶部页签', '密码直接显示明文'])
 assert.equal((sectionHtml.match(/class="dem-setting-row"/g) || []).length, 3)
 assert.equal((sectionHtml.match(/type="checkbox"/g) || []).length, 3, '取不到 DSH 的开关控件时使用内置开关')
-assert.equal((sectionHtml.match(/ checked=""/g) || []).length, 2, '默认：显示侧边栏入口、显示会话顶部按钮；密码不直接显示明文')
+assert.equal((sectionHtml.match(/ checked=""/g) || []).length, 2, '默认：显示侧边栏入口、显示会话顶部页签；密码不直接显示明文')
 setUi({ ...getUi(), revealPasswords: true })
 assert.equal((renderToString(h(SettingsSection)).match(/ checked=""/g) || []).length, 3)
 setUi({ ...getUi(), revealPasswords: false })
+assert.equal(registered.filter((r) => r.name === 'conversation.view').length, 2, '其他开关变化时页签不重复注册（避免正在使用的页签被重新挂载）')
+assert.equal(registered.filter((r) => r.name === 'sidebar.panellist').length, 2, '导航入口同样只在「显示侧边栏入口」变化时重新注册')
 
 // ---- 复制按钮：账号 / 密码使用不同图标；详情页为带文字的按钮
 const btn = (props) => renderToString(h(CopyButton, props))
