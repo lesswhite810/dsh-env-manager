@@ -1402,7 +1402,7 @@ function registerTools(ctx, store) {
       name: str('环境名称，例如 开发环境'),
       version: str('当前版本号，例如 v1.2.0；修改后旧版本自动记入版本历史'),
       changeNote: str('版本变更说明（仅在版本号变化时记录）'),
-      tags: str('标签，逗号分隔，例如 生产, 华东'),
+      tags: str('标签，逗号分隔，例如 生产, 华东；「名:值」形式（如 环境:开发）的标签可在界面中逐级筛选，书写顺序即筛选条件的顺序'),
       note: str('备注（空字符串 = 清除）'),
     },
     output: textOutput,

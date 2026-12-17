@@ -150,7 +150,7 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-iconbtn{width:26px;height:26px;padding:0;border-radius:7px;border:1px solid transparent;background:transparent;color:var(--dem-text-2);font-size:14px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background .15s,color .15s}
 .dem-iconbtn:hover{background:var(--dem-hover);color:var(--dem-text)}
 .dem-iconbtn-danger:hover{background:var(--dem-danger-hover);color:var(--dem-danger)}
-.dem-btn:focus-visible,.dem-iconbtn:focus-visible,.dem-chip:focus-visible,.dem-input:focus-visible,.dem-envcard-name:focus-visible,.dem-back:focus-visible,.dem-filter-more:focus-visible,.dem-filter-clear:focus-visible{outline:2px solid var(--dem-focus);outline-offset:1px}
+.dem-btn:focus-visible,.dem-iconbtn:focus-visible,.dem-chip:focus-visible,.dem-input:focus-visible,.dem-envcard-name:focus-visible,.dem-back:focus-visible,.dem-filter-clear:focus-visible{outline:2px solid var(--dem-focus);outline-offset:1px}
 
 /* 标签 / 徽章 */
 .dem-badge{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:500;line-height:1;white-space:nowrap;flex:none}
@@ -209,10 +209,8 @@ ${under('input[type=checkbox]')}{accent-color:var(--dem-primary)}
 .dem-filter-label{flex:none;min-width:56px;max-width:132px;height:28px;line-height:28px;font-size:12px;color:var(--dem-text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dem-filter-values{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
 .dem-filter-foot{display:flex;justify-content:flex-end;align-items:center;gap:12px;margin-top:4px}
-.dem-filter-more,.dem-filter-clear{display:inline-flex;align-items:center;gap:2px;height:24px;padding:0 6px;border:0;border-radius:6px;background:none;color:var(--dem-link);font-size:12px;line-height:1;cursor:pointer}
-.dem-filter-more:hover,.dem-filter-clear:hover{background:var(--dem-hover);color:var(--dem-text)}
-.dem-filter-more .dem-chevron{transition:transform .15s}
-.dem-filter-more .dem-chevron-open{transform:rotate(180deg)}
+.dem-filter-clear{display:inline-flex;align-items:center;gap:2px;height:24px;padding:0 6px;border:0;border-radius:6px;background:none;color:var(--dem-link);font-size:12px;line-height:1;cursor:pointer}
+.dem-filter-clear:hover{background:var(--dem-hover);color:var(--dem-text)}
 /* 瀑布流：多列布局，卡片从上到下依次排列，不会被同一行最高的卡片撑出空白 */
 .dem-grid{columns:360px;column-gap:14px}
 .dem-grid-1{columns:1}
@@ -1086,7 +1084,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
             h('input', { className: 'dem-input', value: form.version, onChange: set('version'), placeholder: '例如 v1.2.0' })),
           isNew ? null : h(Field, { label: '版本变更说明', hint: form.version !== (initial.version || '') ? '版本号已变化，将记入历史' : '仅在版本号变化时记录' },
             h('input', { className: 'dem-input', value: form.changeNote, onChange: set('changeNote'), placeholder: '例如 升级到 2.3 发行版' })),
-          h(Field, { label: '标签', hint: '逗号分隔；「名:值」形式的标签可用于筛选' },
+          h(Field, { label: '标签', hint: '逗号分隔；「名:值」形式的标签可用于筛选，书写顺序即筛选条件的顺序' },
             h('input', { className: 'dem-input', value: form.tags, onChange: set('tags'), placeholder: '例如 生产, 华东, 环境:开发, 项目:A' })),
           h(Field, { label: '备注' },
             h('textarea', { className: 'dem-input', value: form.note, onChange: set('note'), placeholder: '部署信息、联系人、注意事项等', rows: 2 })),
@@ -1310,56 +1308,77 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
       const zh = (a, b) => a.localeCompare(b, 'zh-CN');
       return Array.from(by, ([name, values]) => ({ name, values: Array.from(values, ([value, count]) => ({ value, count })).sort((a, b) => zh(a.value, b.value)) })).sort((a, b) => zh(a.name, b.name));
     }
-    /** 逐级筛选：path 是按选择顺序记录的步骤 [{ name, value }]（每个名称最多一步），各步骤同时生效 */
+    /** 逐级筛选：path 是已选条件 [{ name, value }]（每个名称最多一步），各步同时生效 */
     const matchPath = (env, path) => (path || []).every((step) => hasTag(env, step.name, step.value));
-    /** 筛选的选项：每个条件（维度）都列出；取值与数量只在「其他已选条件」筛出的环境范围内统计，因此可以直接切换取值；total 是该条件在全部环境中的取值数量，用来决定排列顺序 */
-    function facetOptions(envs, path) {
-      const steps = path || [];
-      const facets = [];
-      for (const dim of tagDimensions(envs)) {
-        const others = steps.filter((step) => step.name !== dim.name);
-        const own = steps.filter((step) => step.name === dim.name);
-        // 其他条件筛不出环境时，退回只按本条件统计，保证已选中的取值仍然显示
-        let scoped = tagDimensions(envs.filter((env) => matchPath(env, others))).find((d) => d.name === dim.name);
-        if (!scoped && own.length) scoped = tagDimensions(envs.filter((env) => matchPath(env, own))).find((d) => d.name === dim.name);
-        if (scoped && scoped.values.length) facets.push({ ...scoped, total: dim.values.length });
+    /** 筛选条件的先后：标签名在环境里写得越靠前越靠前（取各环境中的平均位置），其次是出现的环境数，最后按名称 */
+    function dimensionOrder(envs) {
+      const stats = new Map();
+      for (const env of envs) {
+        let position = 0;
+        const seen = new Set();
+        for (const raw of env.tags || []) {
+          const d = parseTag(raw);
+          if (!d || seen.has(d.name)) continue;
+          seen.add(d.name);
+          const s = stats.get(d.name) || { sum: 0, count: 0 };
+          s.sum += position; s.count += 1;
+          stats.set(d.name, s);
+          position += 1;
+        }
       }
-      return facets;
+      const zh = (a, b) => a.localeCompare(b, 'zh-CN');
+      return Array.from(stats, ([name, s]) => ({ name, avg: s.sum / s.count, count: s.count }))
+        .sort((a, b) => a.avg - b.avg || b.count - a.count || zh(a.name, b.name)).map((d) => d.name);
+    }
+    /**
+     * 逐级筛选的条件行：第 1 行始终显示，下一个可选的条件要等上一行选中取值后才出现（没有取值的条件跳过）；
+     * 每一行只列出「排在它前面的已选条件」筛出的范围内的取值，因此可以直接切换取值
+     */
+    function drillRows(envs, path) {
+      const order = dimensionOrder(envs);
+      const steps = path || [];
+      const levelOf = (step) => order.indexOf(step.name);
+      const rows = [];
+      let open = true; // 是否继续显示下一个可选的条件
+      order.forEach((name, level) => {
+        const ancestors = steps.filter((step) => levelOf(step) < level);
+        const dim = tagDimensions(envs.filter((env) => matchPath(env, ancestors))).find((d) => d.name === name);
+        const step = steps.find((s) => s.name === name);
+        if (step) rows.push(dim && dim.values.length ? dim : { name, values: [{ value: step.value, count: 0 }] });
+        else if (open && dim && dim.values.length) { rows.push(dim); open = false; }
+      });
+      // 已选条件在所有环境里都不存在了（标签被改掉）：仍然显示出来，便于清除
+      for (const step of steps) if (levelOf(step) === -1) rows.push({ name: step.name, values: [{ value: step.value, count: 0 }] });
+      return rows;
     }
     const stepActive = (path, name, value) => (path || []).some((step) => step.name === name && step.value === value);
-    /** 追加一步；同名维度已在路径中时原地替换取值 */
-    function applyStep(path, name, value) {
-      const steps = (path || []).map((step) => ({ name: step.name, value: step.value }));
-      const index = steps.findIndex((step) => step.name === name);
-      if (index === -1) steps.push({ name, value }); else steps[index] = { name, value };
-      return steps;
+    /**
+     * 点选某个条件的取值后的选择结果：选中或切换取值时，排在它后面的已选条件只保留在新范围内仍然存在的取值；
+     * 再次点击已选中的取值则取消该条件，并一并清除排在它后面的条件
+     */
+    function drillPick(envs, path, name, value) {
+      const order = dimensionOrder(envs);
+      const steps = path || [];
+      const level = order.indexOf(name);
+      const levelOf = (step) => order.indexOf(step.name);
+      const before = steps.filter((step) => levelOf(step) < level);
+      if (stepActive(steps, name, value)) return before;
+      let next = before.concat([{ name, value }]);
+      for (const step of steps.filter((s) => levelOf(s) > level).sort((a, b) => levelOf(a) - levelOf(b))) {
+        if (envs.some((env) => matchPath(env, next) && hasTag(env, step.name, step.value))) next = next.concat([step]);
+      }
+      return next;
     }
-    const removeStep = (path, name) => (path || []).filter((step) => step.name !== name);
-    /** 收起时直接显示的筛选条件数量 */
-    const MAX_FILTER_ROWS = 3;
-    /** 标签筛选：每个条件一行（名称 + 取值按钮），按取值数量从多到少排列；默认只显示前 MAX_FILTER_ROWS 个条件，其余点「展开」；已选中的条件始终显示 */
-    function FilterBar({ options, path, onPick, onClear, expanded, onToggle }) {
-      const zh = (a, b) => a.localeCompare(b, 'zh-CN');
-      const ordered = options.slice().sort((a, b) => (b.total || 0) - (a.total || 0) || zh(a.name, b.name));
-      const isActive = (dim) => (path || []).some((step) => step.name === dim.name);
-      // 收起时显示取值最多的前 MAX_FILTER_ROWS 个条件；排在前三之外但已选中的条件顶替末位，保证生效中的筛选始终可见
-      const extra = ordered.filter((dim, index) => index >= MAX_FILTER_ROWS && isActive(dim));
-      const visible = expanded ? ordered : ordered.filter((dim, index) => index < MAX_FILTER_ROWS - extra.length || isActive(dim));
-      const hidden = ordered.length - visible.length;
-      const filtered = (path || []).length > 0;
-      const collapsible = ordered.length > MAX_FILTER_ROWS;
+    /** 标签筛选：每个条件一行（名称 + 取值按钮）；rows 来自 drillRows，下一行在上一行选中后才出现 */
+    function FilterBar({ rows, path, onPick, onClear }) {
       return h('div', { className: 'dem-filters', role: 'group', 'aria-label': '按标签筛选' },
-        visible.map((dim) => h('div', { key: dim.name, className: 'dem-filter-row', role: 'group', 'aria-label': dim.name },
+        rows.map((dim) => h('div', { key: dim.name, className: 'dem-filter-row', role: 'group', 'aria-label': dim.name },
           h('span', { className: 'dem-filter-label', title: dim.name }, dim.name),
           h('div', { className: 'dem-filter-values' }, dim.values.map((v) => {
             const on = stepActive(path, dim.name, v.value);
             return h('button', { key: v.value, type: 'button', className: 'dem-chip' + (on ? ' dem-chip-on' : ''), 'aria-pressed': on ? 'true' : 'false', title: v.count + ' 个环境', onClick: () => onPick(dim.name, v.value) }, v.value);
           })))),
-        filtered || collapsible ? h('div', { className: 'dem-filter-foot' },
-          filtered ? h('button', { type: 'button', className: 'dem-filter-clear', onClick: onClear }, '清除筛选') : null,
-          collapsible ? h('button', { type: 'button', className: 'dem-filter-more', 'aria-expanded': expanded ? 'true' : 'false', onClick: onToggle },
-            expanded ? '收起' : hidden > 0 ? '展开 ' + hidden + ' 个条件' : '展开', h(Icon, { name: 'chevron', size: 14, className: 'dem-chevron' + (expanded ? ' dem-chevron-open' : '') })) : null)
-          : null);
+        (path || []).length ? h('div', { className: 'dem-filter-foot' }, h('button', { type: 'button', className: 'dem-filter-clear', onClick: onClear }, '清除筛选')) : null);
     }
     function EnvPageBody({ ctx, embedded }) {
       const [envs, setEnvs] = useState([]);
@@ -1369,7 +1388,6 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
       const [error, setError] = useState('');
       const [query, setQuery] = useState('');
       const [path, setPath] = useState([]); // 标签筛选：[{ name, value }]，每个名称最多一步
-      const [filtersExpanded, setFiltersExpanded] = useState(false); // 取值最多的三个条件之外的筛选条件是否展开
       const [view, setView] = useState({ kind: 'list' });
       const [showSettings, setShowSettings] = useState(false);
       const [showTypes, setShowTypes] = useState(false);
@@ -1407,7 +1425,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
         return () => { alive = false; document.removeEventListener('visibilitychange', onVisible); if (typeof unsub === 'function') unsub(); };
       }, []); // eslint-disable-line react-hooks/exhaustive-deps
       const filtered = useMemo(() => envs.filter((e) => matchPath(e, path) && matches(e, query, types)), [envs, path, query, types]);
-      const facets = useMemo(() => facetOptions(envs, path), [envs, path]); // 筛选条的选项；为空说明没有「名:值」标签
+      const facets = useMemo(() => drillRows(envs, path), [envs, path]); // 筛选条的条件行；为空说明没有「名:值」标签
       const openInApp = (url) => jumpInAppFromPage(ctx, url);
       const openExternal = (url) => jump(ctx, url, true);
       const current = view.id ? envs.find((e) => e.id === view.id) : undefined;
@@ -1449,7 +1467,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
         h('div', { className: 'dem-toolbar' },
           h(SearchBox, { value: query, onChange: setQuery, placeholder: '搜索名称、地址、主机、账号或标签' }),
           h('button', { type: 'button', className: 'dem-btn', disabled: !!checking.__all || !envs.length, title: '从本机测试全部环境的网络连通性（不验证账号密码）', onClick: () => runCheck() }, h(Icon, { name: 'pulse' }), checking.__all ? '测试中…' : '测试全部')),
-        facets.length ? h(FilterBar, { options: facets, path, onPick: (name, value) => setPath((prev) => (stepActive(prev, name, value) ? removeStep(prev, name) : applyStep(prev, name, value))), onClear: () => setPath([]), expanded: filtersExpanded, onToggle: () => setFiltersExpanded((value) => !value) }) : null,
+        facets.length ? h(FilterBar, { rows: facets, path, onPick: (name, value) => setPath((prev) => drillPick(envs, prev, name, value)), onClear: () => setPath([]) }) : null,
         error ? h('div', { className: 'dem-error', role: 'alert' }, '加载失败：', error, ' ', h('button', { type: 'button', className: 'dem-btn dem-btn-sm', onClick: reload }, '重试')) : null,
         loading && !envs.length
           ? h('div', { className: 'dem-loading' }, h('div', { className: 'dem-skeleton', style: { width: 200 } }), h('div', { className: 'dem-skeleton dem-skeleton-card' }), h('div', { className: 'dem-skeleton dem-skeleton-card' }))
@@ -1562,7 +1580,7 @@ ${under('.dem-checks .dem-check-option')}{margin:0}
     // ---------------------------------------------------------------------------
     return {
       inject: ['slots', 'layout'],
-      __internals: { EnvPage, EnvPageBody, EnvView, EnvDetail, EnvCard, EnvForm, EnvPanel, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, SettingsSection, SectionIcon, CopyButton, SecretValue, AccountSummary, useUi, setUi, getUi, UI_KEYS, UI_LABELS, matchPath, applyStep, removeStep, stepActive, facetOptions, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, parseTag, tagDimensions, hasTag, jump, jumpInAppFromPage, backToConversation, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getSettings, getTypes, saveType, deleteType, restoreType, checkEnv, checkAll, overallOf, checkDetail, CheckBadge, CheckLine, checkDot, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES },
+      __internals: { EnvPage, EnvPageBody, EnvView, EnvDetail, EnvCard, EnvForm, EnvPanel, PanelIcon, ComponentRow, ComponentDetail, HostChip, VersionTimeline, SettingsDialog, TypesDialog, SettingsSection, SectionIcon, CopyButton, SecretValue, AccountSummary, useUi, setUi, getUi, UI_KEYS, UI_LABELS, matchPath, stepActive, dimensionOrder, drillRows, drillPick, FilterBar, buildInput, formFromEnv, componentItem, newItem, newForm, serverLoginCommand, normalizeWebUrl, webUrlOf, requiredOf, parseTag, tagDimensions, hasTag, jump, jumpInAppFromPage, backToConversation, openMainPage, openPanel, api, fetchEnvs, getAccounts, saveSettings, getSettings, getTypes, saveType, deleteType, restoreType, checkEnv, checkAll, overallOf, checkDetail, CheckBadge, CheckLine, checkDot, formatTime, matches, PANEL_ID, KIND, ICONS, CSS, DEFAULT_SETTINGS, DEFAULT_REQUIRED, TYPE_FIELDS, FIELD_LABELS, BUILTIN_TYPES },
       apply(ctx) {
         const effect = (label, fn) => ctx.effect(() => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {}; }, label);
         effect('env-manager: 样式', () => {
